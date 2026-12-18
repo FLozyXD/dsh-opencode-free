@@ -26,7 +26,29 @@ export type OpenCodeAccountIssueReason =
   | "network"
   | "timeout"
   | "invalid"
+  | "model"
   | "http";
+
+/** Result of the live, one-request account check. */
+export type OpenCodeAccountCheckStatus = "ok" | "quota" | "error";
+
+export interface OpenCodeAccountQuotaCheck {
+  readonly status: OpenCodeAccountCheckStatus;
+  readonly reason?: OpenCodeAccountIssueReason;
+  readonly httpStatus?: number;
+  readonly checkedAt: number;
+}
+
+/** Raw outcome of one probe request, before the service stamps the time. */
+export type OpenCodeAccountCheckOutcome = Omit<OpenCodeAccountQuotaCheck, "checkedAt">;
+
+/**
+ * Sends one minimal inference request with this account's credential. Injected
+ * so this module keeps no transport dependency and tests can supply outcomes.
+ */
+export type OpenCodeAccountChecker = (
+  account: OpenCodeAccountRecord,
+) => Promise<OpenCodeAccountCheckOutcome>;
 
 export interface OpenCodeAccountUsage {
   readonly status: "ok" | "unavailable";
@@ -94,6 +116,11 @@ export interface OpenCodeAccountUsageInfo {
   readonly usage: OpenCodeAccountUsage;
   readonly daily: OpenCodeAccountDailyUsage;
   readonly quota: OpenCodeAccountQuota;
+  /**
+   * Last manual live check, when one has run. Absent until the user presses
+   * the check button: the snapshot itself never spends inference quota.
+   */
+  readonly check?: OpenCodeAccountQuotaCheck;
 }
 
 export interface OpenCodeAccountSnapshot {
@@ -130,6 +157,7 @@ export interface OpenCodeAccountUsageDeps {
   readonly ttlMs?: number;
   readonly timeoutMs?: number;
   readonly readAccounts?: (options?: { readonly force?: boolean }) => readonly OpenCodeAccountRecord[];
+  readonly checkAccount?: OpenCodeAccountChecker;
 }
 
 type CallResult =
@@ -157,6 +185,18 @@ type SourceResult =
 
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 15 * 1000;
+const CHECK_REASONS: ReadonlySet<OpenCodeAccountIssueReason> = new Set([
+  "expired",
+  "unusable",
+  "unauthorized",
+  "forbidden",
+  "ratelimited",
+  "network",
+  "timeout",
+  "invalid",
+  "model",
+  "http",
+]);
 const BASE_ORIGIN = "https://opencode.ai";
 const USAGE_URL = `${BASE_ORIGIN}/console/api/v2/usage/export?range=${OPENCODE_USAGE_RANGE}`;
 const BUDGETS_URL = `${BASE_ORIGIN}/console/api/policies/current-budgets`;
@@ -623,6 +663,12 @@ function summaryOf(
 
 export interface OpenCodeAccountService {
   snapshot(options?: OpenCodeSnapshotOptions): Promise<OpenCodeAccountSnapshot>;
+  /**
+   * Run one minimal inference request per local account and return the
+   * snapshot with the results attached. Concurrent clicks share one run so a
+   * double click cannot spend the accounts' quota twice.
+   */
+  checkQuota(options?: OpenCodeSnapshotOptions): Promise<OpenCodeAccountSnapshot>;
 }
 
 export function createOpenCodeAccountService(deps: OpenCodeAccountUsageDeps = {}): OpenCodeAccountService {
@@ -636,6 +682,8 @@ export function createOpenCodeAccountService(deps: OpenCodeAccountUsageDeps = {}
     deps.readAccounts ?? ((options?: { force?: boolean }) => readOpenCodeAccountRecords(options));
   const cache = new Map<string, CacheEntry>();
   const inflight = new Map<string, Promise<Dataset>>();
+  const checks = new Map<string, OpenCodeAccountQuotaCheck>();
+  let checkInflight: Promise<OpenCodeAccountSnapshot> | null = null;
 
   function load(account: OpenCodeAccountRecord, at: number, force: boolean): Promise<Dataset> {
     if (!force) {
@@ -657,42 +705,123 @@ export function createOpenCodeAccountService(deps: OpenCodeAccountUsageDeps = {}
     return pending;
   }
 
-  return {
-    async snapshot(options: OpenCodeSnapshotOptions = {}): Promise<OpenCodeAccountSnapshot> {
-      const force = options.force === true;
-      const at = now();
-      const records = readAccounts(force ? { force: true } : undefined);
-      const present = new Set(records.map((record) => record.id));
-      for (const id of cache.keys()) {
-        if (!present.has(id)) cache.delete(id);
-      }
-      const datasets = await Promise.all(records.map((record) => load(record, at, force)));
-      const accounts: OpenCodeAccountUsageInfo[] = records.map((record, index) => ({
+  function sanitizeCheck(outcome: OpenCodeAccountCheckOutcome): OpenCodeAccountCheckOutcome {
+    const status: OpenCodeAccountCheckStatus =
+      outcome.status === "ok" || outcome.status === "quota" ? outcome.status : "error";
+    const reason =
+      status !== "ok" &&
+      typeof outcome.reason === "string" &&
+      CHECK_REASONS.has(outcome.reason)
+        ? outcome.reason
+        : undefined;
+    const httpStatus =
+      typeof outcome.httpStatus === "number" &&
+      Number.isFinite(outcome.httpStatus) &&
+      outcome.httpStatus > 0
+        ? Math.floor(outcome.httpStatus)
+        : undefined;
+    return {
+      status,
+      ...(reason === undefined ? {} : { reason }),
+      ...(httpStatus === undefined ? {} : { httpStatus }),
+    };
+  }
+
+  async function snapshotImpl(options: OpenCodeSnapshotOptions = {}): Promise<OpenCodeAccountSnapshot> {
+    const force = options.force === true;
+    const at = now();
+    const records = readAccounts(force ? { force: true } : undefined);
+    const present = new Set(records.map((record) => record.id));
+    for (const id of cache.keys()) {
+      if (!present.has(id)) cache.delete(id);
+    }
+    for (const id of checks.keys()) {
+      if (!present.has(id)) checks.delete(id);
+    }
+    const datasets = await Promise.all(records.map((record) => load(record, at, force)));
+    const accounts: OpenCodeAccountUsageInfo[] = records.map((record, index) => {
+      const check = checks.get(record.id);
+      return {
         ...summaryOf(record, at),
         usage: (datasets[index] as Dataset).usage,
         daily: (datasets[index] as Dataset).daily,
         quota: (datasets[index] as Dataset).quota,
-      }));
-      const selectedAccountId = typeof options.selectedAccountId === "string" ? options.selectedAccountId.trim() : "";
-      const activeRecord = records.find((record) => record.active);
-      const activeAccountId = activeRecord === undefined ? null : activeRecord.id;
-      const useOpenCodeAccount = options.useOpenCodeAccount !== false;
-      let effectiveAccountId: string | null = null;
-      if (useOpenCodeAccount && options.apiKeyActive !== true) {
-        const candidate = selectedAccountId === ""
-          ? activeRecord
-          : records.find((record) => record.id === selectedAccountId);
-        if (candidate !== undefined && isOpenCodeAccountUsable(candidate, at)) effectiveAccountId = candidate.id;
-      }
-      return {
-        accounts,
-        selectedAccountId,
-        activeAccountId,
-        effectiveAccountId,
-        useOpenCodeAccount,
-        range: OPENCODE_USAGE_RANGE,
-        fetchedAt: at,
+        ...(check === undefined ? {} : { check }),
       };
+    });
+    const selectedAccountId = typeof options.selectedAccountId === "string" ? options.selectedAccountId.trim() : "";
+    const activeRecord = records.find((record) => record.active);
+    const activeAccountId = activeRecord === undefined ? null : activeRecord.id;
+    const useOpenCodeAccount = options.useOpenCodeAccount !== false;
+    let effectiveAccountId: string | null = null;
+    if (useOpenCodeAccount && options.apiKeyActive !== true) {
+      const candidate = selectedAccountId === ""
+        ? activeRecord
+        : records.find((record) => record.id === selectedAccountId);
+      if (candidate !== undefined && isOpenCodeAccountUsable(candidate, at)) effectiveAccountId = candidate.id;
+    }
+    return {
+      accounts,
+      selectedAccountId,
+      activeAccountId,
+      effectiveAccountId,
+      useOpenCodeAccount,
+      range: OPENCODE_USAGE_RANGE,
+      fetchedAt: at,
+    };
+  }
+
+  async function checkOne(record: OpenCodeAccountRecord): Promise<OpenCodeAccountQuotaCheck> {
+    const at = now();
+    let outcome: OpenCodeAccountCheckOutcome;
+    if (!isOpenCodeAccountUsable(record, at)) {
+      outcome = {
+        status: "error",
+        reason: isOpenCodeAccountExpired(record.expires, at) ? "expired" : "unusable",
+      };
+    } else if (deps.checkAccount === undefined) {
+      outcome = { status: "error", reason: "unusable" };
+    } else {
+      try {
+        outcome = sanitizeCheck(await deps.checkAccount(record));
+      } catch {
+        outcome = { status: "error", reason: "network" };
+      }
+    }
+    return { ...outcome, checkedAt: now() };
+  }
+
+  return {
+    snapshot: snapshotImpl,
+    checkQuota(options: OpenCodeSnapshotOptions = {}): Promise<OpenCodeAccountSnapshot> {
+      if (checkInflight !== null) return checkInflight;
+      const pending = (async () => {
+        // Fresh credential rows: a check is the user's explicit "ask upstream
+        // now", so a sign-in that landed in OpenCode seconds ago must count.
+        const records = readAccounts({ force: true });
+        const present = new Set(records.map((record) => record.id));
+        for (const id of checks.keys()) {
+          if (!present.has(id)) checks.delete(id);
+        }
+        // Parallel: one request per account, each bounded by the probe's own
+        // timeout, so N accounts do not multiply the wait.
+        const results = await Promise.all(records.map(async (record): Promise<[string, OpenCodeAccountQuotaCheck]> => {
+          const check = await checkOne(record);
+          return [record.id, check];
+        }));
+        for (const [id, check] of results) {
+          checks.set(id, check);
+        }
+        // snapshotImpl prunes ids that disappeared while the checks ran.
+        return snapshotImpl(options);
+      })();
+      checkInflight = pending;
+      void pending
+        .finally(() => {
+          if (checkInflight === pending) checkInflight = null;
+        })
+        .catch(() => undefined);
+      return pending;
     },
   };
 }
