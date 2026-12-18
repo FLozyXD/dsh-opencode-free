@@ -69,11 +69,20 @@ put it back at the same path. Do not edit cache fields by hand while DSH runs.
 
 ## Optional Zen key
 
-The plugin reads keys in this order:
+The plugin resolves credentials in this order:
 
 1. Plugin `config.apiKey`.
 2. `OPENCODE_API_KEY` in the DSH process environment.
-3. Anonymous `public`.
+3. The active local OpenCode account (read-only), when `useOpenCodeAccount` is
+   enabled (the default).
+4. Anonymous `public`.
+
+Set `useOpenCodeAccount: false` in the plugin config to skip step 3. The account
+fallback reads the active `opencode` OAuth credential from OpenCode's local
+`opencode.db` and only uses it while it is unexpired; the plugin never writes
+that database or its tokens. Missing, expired, or unreadable credentials fall
+back to anonymous `public`. Signs-in and account switches in OpenCode are picked
+up automatically without editing credentials or restarting DSH.
 
 Set `apiKey` in the target profile's `cordis.patch.yml`, particularly for Desktop:
 
@@ -82,12 +91,14 @@ Set `apiKey` in the target profile's `cordis.patch.yml`, particularly for Deskto
   name: dsh-opencode-free
   config:
     apiKey: <your Zen key>
+    # useOpenCodeAccount: false  # optional: skip the local OpenCode account
 ```
 
 Alternatively, set `OPENCODE_API_KEY` in the environment that launches DSH.
 Reload after changing plugin configuration; changing a shell variable does not
 change an already-running DSH process. To return to anonymous access, remove both
-key sources. No credential-store edits or login flow are needed.
+key sources and either sign out of OpenCode or set `useOpenCodeAccount: false`.
+No credential-store edits or plugin login flow are needed.
 
 Keep the key and configuration private. Debug logs (`DSH_OPENCODE_FREE_DEBUG=1`)
 name the credential kind, never its content, and report upstream refusals by
@@ -97,13 +108,14 @@ identifiers, so do not publish them.
 ### Anonymous request shape
 
 The free tier checks the request content beyond the headers (see [what the free tier checks](free-tier-gate.md) and the [protocol notes](protocol-notes.md)),
-so anonymous requests match the official CLI in three places: under Node the plugin offers the CLI's
+so anonymous and local-account requests match the official CLI in three places: under Node the plugin offers the CLI's
 TLS cipher list; it adds a generic `<env>` block to the system prompt, which carries no host path;
 and it declares the host's `subagent_fork` and `working_directory` tools as `agent_fork` and
 `cwd_tool`, restoring the original names on returned calls. Bun already offers the CLI's cipher list.
 If Zen ever rejects the cipher list, set `DSH_OPENCODE_FREE_TLS_CIPHERS=default`
-in the environment that launches DSH to keep the runtime's own list. Keyed requests
-are not rewritten.
+in the environment that launches DSH to keep the runtime's own list. Local-account
+requests also add OpenCode's required system-prompt phrase once. Explicit API-key
+requests (`sk-...`) are not rewritten.
 
 ### Verify the configured path
 

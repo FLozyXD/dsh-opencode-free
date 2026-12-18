@@ -56,11 +56,17 @@ DSH 執行期間不要手動編輯快取欄位。
 
 ## 選用 Zen key
 
-插件依以下順序讀取 key：
+插件依以下順序解析憑證：
 
 1. 插件 `config.apiKey`。
 2. DSH 行程環境中的 `OPENCODE_API_KEY`。
-3. 匿名 `public`。
+3. 本機作用中的 OpenCode 帳號（唯讀），於 `useOpenCodeAccount` 啟用時（預設）。
+4. 匿名 `public`。
+
+在插件設定加上 `useOpenCodeAccount: false` 可略過第 3 步。帳號備援只讀取 OpenCode
+本機 `opencode.db` 中有效的 `opencode` OAuth 憑證，且僅在未過期時使用；插件不會寫入
+該資料庫或權杖。缺少、過期或無法讀取時退回匿名 `public`。OpenCode 登入或切換帳號後
+會自動生效，不需修改憑證或重啟 DSH。
 
 在目標 profile 的 `cordis.patch.yml` 設定 `apiKey`，Desktop 尤其適合此方式：
 
@@ -69,11 +75,13 @@ DSH 執行期間不要手動編輯快取欄位。
   name: dsh-opencode-free
   config:
     apiKey: <your Zen key>
+    # useOpenCodeAccount: false  # 選用：略過本機 OpenCode 帳號
 ```
 
 也可以在啟動 DSH 的環境設定 `OPENCODE_API_KEY`。修改插件設定後請重載；
-修改 shell 變數不會改變已執行中的 DSH 行程。要回到匿名存取，請移除兩個 key 來源。
-不需要修改憑證儲存或進行登入。
+修改 shell 變數不會改變已執行中的 DSH 行程。要回到匿名存取，請移除兩個 key 來源，
+並登出 OpenCode 或設定 `useOpenCodeAccount: false`。
+不需要修改憑證儲存或進行插件登入。
 
 妥善保管 key 與設定檔。除錯記錄（`DSH_OPENCODE_FREE_DEBUG=1`）只標示憑證種類、不含
 內容，上游拒絕只記錄狀態、標記與錯誤代碼；其中仍有請求與 session 識別碼，請不要公開。
@@ -81,11 +89,12 @@ DSH 執行期間不要手動編輯快取欄位。
 
 ### 匿名請求的形態
 
-免費層除了標頭還會檢查請求內容（見[免費層檢查什麼](free-tier-gate.zh-TW.md)與[協定分析紀錄](protocol-notes.md)），所以匿名請求在這幾處配合官方 CLI：
+免費層除了標頭還會檢查請求內容（見[免費層檢查什麼](free-tier-gate.zh-TW.md)與[協定分析紀錄](protocol-notes.md)），所以匿名與本機帳號請求在這幾處配合官方 CLI：
 在 Node 下，插件送出 CLI 的 TLS 密碼套件清單；在系統提示加入通用的 `<env>` 區塊，區塊不含宿主路徑；
 並以 `agent_fork`、`cwd_tool` 之名宣告 DSH 的 `subagent_fork`、`working_directory`，回傳的呼叫會轉回原名。
 Bun 本來就送出相同的密碼套件清單。若 Zen 之後拒絕這份清單，可在啟動 DSH 的環境設定
-`DSH_OPENCODE_FREE_TLS_CIPHERS=default`，改用執行環境自己的清單。帶 key 的請求不會被改寫。
+`DSH_OPENCODE_FREE_TLS_CIPHERS=default`，改用執行環境自己的清單。本機帳號請求另外會加入一次
+OpenCode 要求的系統提示語句；明確的 API key 請求（`sk-...`）不會被改寫。
 
 ### 驗證設定的路徑
 

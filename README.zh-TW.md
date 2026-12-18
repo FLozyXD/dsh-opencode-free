@@ -7,7 +7,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 在 DeepSeek Harness（DSH）中使用 [OpenCode Zen](https://opencode.ai/docs/providers)
-免費模型，不必安裝 OpenCode，也不必另外架設伺服器。預設匿名使用，Zen API key 為選用設定。
+免費模型，不必安裝 OpenCode，也不必另外架設伺服器。預設匿名使用；若本機 OpenCode
+帳號已登入，插件可唯讀沿用其有效登入，也可設定選用的 Zen API key。
 
 > [!IMPORTANT]
 > **匿名路徑盡力而為，隨時可能失效。** Zen 文件寫明 *Free-tier chat models require OpenCode*
@@ -97,9 +98,15 @@ dsh plugin --profile web remove dsh-opencode-free
 
 ## 選用 API key
 
-優先順序：插件 `config.apiKey` → 環境變數 `OPENCODE_API_KEY` → 匿名 `public`。
-沒有登入流程，插件也不會自動切換付費模型。key 改變驗證身份與額度，不改變模型清單，
-也不保證能存取已不可用的模型。
+優先順序：插件 `config.apiKey` → 環境變數 `OPENCODE_API_KEY` → 本機作用中的 OpenCode
+帳號（唯讀）→ 匿名 `public`。帳號沿用預設開啟；在插件設定加上
+`useOpenCodeAccount: false` 可略過。插件沒有自己的登入流程，不會寫入 OpenCode 的
+憑證資料庫，也不會自動切換付費模型。憑證只改變驗證身份與額度，不改變模型清單，也不保證
+能存取已不可用的模型。
+
+本機帳號備援只會讀取 OpenCode `opencode.db` 中有效且未過期的 `opencode` OAuth 憑證；
+缺少、過期或無法讀取時會退回匿名 `public`。OpenCode 帳號請求與匿名請求使用相同的免費層
+請求調整，並加上 OpenCode 要求的系統提示語句。
 
 Zen 對 OpenCode 以外的客戶端只提供付費模型，費用記在 key 所屬帳戶
 （[Zen 文件〈Endpoints〉](https://opencode.ai/docs/zen)）。key 是匿名路徑的穩定付費替代，
@@ -112,6 +119,7 @@ Desktop 請在目標 profile 的 `cordis.patch.yml` 設定 key，不要依賴 sh
   name: dsh-opencode-free
   config:
     apiKey: <your Zen key>
+    # useOpenCodeAccount: false  # 選用：略過本機 OpenCode 帳號
 ```
 
 修改設定後請重載 DSH。妥善保管 key 與設定檔，不要附在問題回報中。
@@ -128,13 +136,14 @@ Desktop 請在目標 profile 的 `cordis.patch.yml` 設定 key，不要依賴 sh
 
 ### 模型請求有哪些改動
 
-以下調整僅適用於匿名請求；帶 key 的請求保留原本的工具與提示。
+以下調整適用於匿名請求與本機 OpenCode 帳號請求；明確的 API key（`sk-...`）保留原本的工具與提示。
 
 | 調整 | 模型看到的差異 |
 |---|---|
 | Windows shell | DSH 的 `pwsh` 以 `bash` 呈現，回傳呼叫再還原為 `pwsh`。讀檔與 shell 參數名稱會轉換，但保留宿主限制。 |
 | 缺少工具 | 缺少 `read`／`shell` 時，補上僅供准入的宣告，不增加執行能力；不存在的工具呼叫會在交給宿主前拒絕。保留呼叫端明確指定的工具選擇。 |
 | 上下文壓縮 | 符合條件的無工具摘要請求改用 OpenCode 風格的摘要系統提示，承載對話的使用者訊息不變。 |
+| 帳號提示 | 本機作用中的 OpenCode 帳號請求會加入一次 OpenCode 系統提示語句；匿名與明確 API key 請求不會加入。 |
 
 工具說明與准入宣告會增加 token；上下文壓縮則取代系統提示的 token。相同工具組合的
 工具與歷史改寫維持穩定前綴，但切換匿名與帶 key 存取會改變前綴。上下文壓縮是獨立請求。

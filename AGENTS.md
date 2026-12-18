@@ -79,10 +79,11 @@ Then, for each target profile (`desktop`, `web`):
 The `file:` specifier is relative, so the tarball must sit in the same
 directory as that `package.json` — not in the repository you packed from.
 
-v1 carries no persisted login: the Zen key comes from the plugin row's
-`config.apiKey` or the `OPENCODE_API_KEY` environment variable, falling back
-to the anonymous `public` tier. Never edit any credential store by hand while
-the plugin runs.
+v1 carries no persisted login: credentials resolve from the plugin row's
+`config.apiKey`, then `OPENCODE_API_KEY`, then the active local OpenCode account
+(read-only `opencode.db`, enabled unless `useOpenCodeAccount: false`), and finally
+the anonymous `public` tier. The plugin never writes OpenCode's credential store.
+Never edit any credential store by hand while the plugin runs.
 
 ## Verify
 

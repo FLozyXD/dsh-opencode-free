@@ -8,7 +8,8 @@
 
 Use free [OpenCode Zen](https://opencode.ai/docs/providers) models in DeepSeek
 Harness (DSH), without installing OpenCode or running a separate server.
-Anonymous access is the default; a Zen API key is optional.
+Access is anonymous by default; when a local OpenCode account is available, the
+plugin can reuse its active login read-only, or use an optional Zen API key.
 
 > [!IMPORTANT]
 > **The anonymous path is best effort and may stop working at any time.**
@@ -114,9 +115,18 @@ for refresh, removal, and cache behavior.
 ## Optional API key
 
 Key priority: plugin `config.apiKey` → `OPENCODE_API_KEY` environment variable →
-anonymous `public`. There is no login flow, and the plugin never switches to a
-paid model automatically. A key changes authentication and quota, not the model
-list; it does not guarantee access to an unavailable model.
+active local OpenCode account (read-only) → anonymous `public`. Account reuse is
+enabled by default; set `useOpenCodeAccount: false` in the plugin config to skip
+it. There is no plugin login flow, the plugin never writes the OpenCode
+credential database, and it never switches to a paid model automatically. A
+credential changes authentication and quota, not the model list; it does not
+guarantee access to an unavailable model.
+
+The local-account fallback reads the active `opencode` OAuth credential from
+OpenCode's `opencode.db` only while it is unexpired; missing, expired, or
+unreadable credentials fall back to the anonymous `public` tier. Account
+requests use the same free-tier request shaping as anonymous access, plus
+OpenCode's required system-prompt phrase.
 
 Zen serves only paid models to clients other than OpenCode, and bills them to
 the key's account ([Zen docs, "Endpoints"](https://opencode.ai/docs/zen)). A key
@@ -131,6 +141,7 @@ relying on a shell environment:
   name: dsh-opencode-free
   config:
     apiKey: <your Zen key>
+    # useOpenCodeAccount: false  # optional: skip the local OpenCode account
 ```
 
 Reload DSH after changing the configuration. Keep the key and configuration
@@ -150,14 +161,15 @@ upstream admission rules are not fully verified and may change. See the
 
 ### What changes in model requests
 
-These adaptations apply only to anonymous requests; keyed requests retain their
-original tools and prompts.
+These adaptations apply to anonymous requests and active local OpenCode account
+requests; explicit API keys (`sk-...`) retain their original tools and prompts.
 
 | Adaptation | Model-visible effect |
 |---|---|
 | Windows shell | DSH's `pwsh` is presented as `bash`; returned calls are restored to `pwsh`. Read/shell parameter names are mapped while preserving host constraints. |
 | Missing tools | Admission-only `read`/`shell` declarations are added when absent. They grant no execution capability; calls to missing tools are rejected before host dispatch. Explicit caller tool choices are preserved. |
 | Compaction | Matching tool-less context-summary requests receive an OpenCode-style summary system prompt. The user turn containing the conversation is unchanged. |
+| Account prompt | Active local OpenCode account requests add the OpenCode system-prompt phrase once; anonymous and explicit-key requests do not. |
 
 Tool guidance and admission declarations add tokens; compaction replaces system
 prompt tokens. Tool/history rewriting is prefix-stable for the same tool set,

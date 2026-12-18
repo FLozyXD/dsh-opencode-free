@@ -1,0 +1,497 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import test from 'node:test'
+import { getCurrentSystemPrompt, normalizeContext } from '@earendil-works/pi-ai'
+import { resolveImageRequestBudget } from '@deepseek-ai/dsh-llm-pi-ai/src/image-policy.ts'
+import { Config, apply } from '../src/index.ts'
+import {
+  OPENCODE_ACCOUNT_TOKEN_PREFIX,
+  clearOpenCodeAccountCache,
+  isOpenCodeAccountToken,
+  openCodeAccountAccessToken,
+  openCodeDatabasePath,
+  readOpenCodeAccount,
+} from '../src/opencode-account.ts'
+import {
+  PROVIDER_ID,
+  ZEN_API_KEY_ENV,
+  applyAnonymousToolGate,
+  probeModel,
+  swapCompactionPrompt,
+  zenProvider,
+} from '../src/zen-provider.ts'
+
+const ACCOUNT_PHRASE =
+  'You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish your goals using the tools you have available.'
+
+const future = () => Date.now() + 60 * 60 * 1000
+
+function oauthValue(access, { expires = future(), extra = {} } = {}) {
+  return JSON.stringify({
+    type: 'oauth',
+    access,
+    refresh: 'rt_fixture_refresh',
+    expires,
+    metadata: {
+      server: 'https://api.opencode.ai',
+      accountID: 'acct_fixture',
+      email: 'fixture@example.com',
+      orgID: 'org_fixture',
+    },
+    ...extra,
+  })
+}
+
+function createCredentialDb(path, rows) {
+  const db = new DatabaseSync(path)
+  try {
+    db.exec(
+      'create table credential (' +
+        'id integer primary key autoincrement, ' +
+        'integration_id text not null, ' +
+        'active integer not null, ' +
+        'time_updated integer not null, ' +
+        'value text not null)',
+    )
+    const insert = db.prepare(
+      'insert into credential (integration_id, active, time_updated, value) values (?, ?, ?, ?)',
+    )
+    for (const row of rows) {
+      insert.run(row.integration_id ?? 'opencode', row.active ?? 1, row.time_updated ?? 1, row.value)
+    }
+  } finally {
+    db.close()
+  }
+}
+
+function insertCredential(path, row) {
+  const db = new DatabaseSync(path)
+  try {
+    db.prepare(
+      'insert into credential (integration_id, active, time_updated, value) values (?, ?, ?, ?)',
+    ).run(row.integration_id ?? 'opencode', row.active ?? 1, row.time_updated ?? 1, row.value)
+  } finally {
+    db.close()
+  }
+}
+
+function savedEnv(t, names) {
+  const saved = new Map()
+  for (const name of names) {
+    saved.set(name, Object.prototype.hasOwnProperty.call(process.env, name) ? process.env[name] : undefined)
+  }
+  t.after(() => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    clearOpenCodeAccountCache()
+  })
+}
+
+async function tempDir(t, prefix) {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
+  return dir
+}
+
+function refused() {
+  return Response.json({ error: { type: 'diagnostic_stop' } }, { status: 403 })
+}
+
+function systemText(body) {
+  return (body.messages ?? [])
+    .filter((message) => message.role === 'system' || message.role === 'developer')
+    .map((message) => (typeof message.content === 'string' ? message.content : JSON.stringify(message.content)))
+    .join('\n')
+}
+
+function countOccurrences(text, needle) {
+  return text.split(needle).length - 1
+}
+
+test('account credential reader is read-only, chooses the newest active account, and honors override and cache', async (t) => {
+  savedEnv(t, ['OPENCODE_DB_PATH', 'USERPROFILE'])
+  const dir = await tempDir(t, 'opf-account-reader-')
+  const dbPath = join(dir, 'opencode.db')
+  createCredentialDb(dbPath, [
+    { active: 1, time_updated: 10, value: oauthValue('st_older') },
+    { integration_id: 'other', active: 1, time_updated: 50, value: oauthValue('st_other_integration') },
+    { active: 0, time_updated: 60, value: oauthValue('st_inactive') },
+    { active: 1, time_updated: 20, value: oauthValue('st_newest') },
+    { active: 1, time_updated: 5, value: JSON.stringify({ type: 'api', key: 'sk_fixture' }) },
+  ])
+  process.env.OPENCODE_DB_PATH = dbPath
+  clearOpenCodeAccountCache()
+
+  assert.equal(OPENCODE_ACCOUNT_TOKEN_PREFIX, 'st_')
+  assert.equal(isOpenCodeAccountToken('st_account'), true)
+  assert.equal(isOpenCodeAccountToken('  st_account  '), true)
+  assert.equal(isOpenCodeAccountToken('sk_key'), false)
+  assert.equal(isOpenCodeAccountToken('public'), false)
+  assert.equal(isOpenCodeAccountToken(''), false)
+  assert.equal(isOpenCodeAccountToken(null), false)
+  assert.equal(isOpenCodeAccountToken(42), false)
+
+  assert.equal(openCodeDatabasePath(), dbPath)
+  const credential = readOpenCodeAccount()
+  assert.equal(credential.access, 'st_newest')
+  assert.equal(credential.refresh, 'rt_fixture_refresh')
+  assert.equal(typeof credential.expires, 'number')
+  assert.equal(credential.accountID, 'acct_fixture')
+  assert.equal(credential.email, 'fixture@example.com')
+  assert.equal(credential.orgID, 'org_fixture')
+  assert.equal(openCodeAccountAccessToken(), 'st_newest')
+
+  // Cached reads keep the earlier credential until forced or cleared.
+  insertCredential(dbPath, { active: 1, time_updated: 30, value: oauthValue('st_cached_next') })
+  assert.equal(readOpenCodeAccount().access, 'st_newest')
+  assert.equal(readOpenCodeAccount({ force: true }).access, 'st_cached_next')
+  assert.equal(openCodeAccountAccessToken(), 'st_cached_next')
+
+  // A different database path bypasses the previous path's cache.
+  const secondPath = join(dir, 'second.db')
+  createCredentialDb(secondPath, [{ active: 1, time_updated: 1, value: oauthValue('st_second_db') }])
+  process.env.OPENCODE_DB_PATH = secondPath
+  assert.equal(readOpenCodeAccount().access, 'st_second_db')
+
+  // The credential file is never modified by reading it.
+  const before = await readFile(secondPath)
+  clearOpenCodeAccountCache()
+  readOpenCodeAccount()
+  openCodeAccountAccessToken()
+  assert.deepEqual(await readFile(secondPath), before)
+
+  delete process.env.OPENCODE_DB_PATH
+  process.env.USERPROFILE = dir
+  assert.equal(openCodeDatabasePath(), join(dir, '.local', 'share', 'opencode', 'opencode.db'))
+})
+
+test('missing, malformed, expired, inactive, and non-OAuth credentials fall back to undefined', async (t) => {
+  savedEnv(t, ['OPENCODE_DB_PATH'])
+  const dir = await tempDir(t, 'opf-account-fallback-')
+  const dbPath = join(dir, 'opencode.db')
+  process.env.OPENCODE_DB_PATH = join(dir, 'missing.db')
+  clearOpenCodeAccountCache()
+  assert.equal(readOpenCodeAccount(), undefined)
+  assert.equal(openCodeAccountAccessToken(), undefined)
+
+  const malformed = join(dir, 'malformed.db')
+  createCredentialDb(malformed, [{ active: 1, value: 'not json' }])
+  process.env.OPENCODE_DB_PATH = malformed
+  clearOpenCodeAccountCache()
+  assert.equal(readOpenCodeAccount(), undefined)
+
+  const wrongType = join(dir, 'wrong-type.db')
+  createCredentialDb(wrongType, [
+    { active: 1, value: JSON.stringify({ type: 'api', access: 'st_ignored' }) },
+  ])
+  process.env.OPENCODE_DB_PATH = wrongType
+  clearOpenCodeAccountCache()
+  assert.equal(readOpenCodeAccount(), undefined)
+
+  const inactive = join(dir, 'inactive.db')
+  createCredentialDb(inactive, [{ active: 0, value: oauthValue('st_inactive') }])
+  process.env.OPENCODE_DB_PATH = inactive
+  clearOpenCodeAccountCache()
+  assert.equal(readOpenCodeAccount(), undefined)
+  assert.equal(openCodeAccountAccessToken(), undefined)
+
+  createCredentialDb(dbPath, [
+    { active: 1, time_updated: 1, value: oauthValue('st_expired', { expires: Date.now() - 1 }) },
+  ])
+  process.env.OPENCODE_DB_PATH = dbPath
+  clearOpenCodeAccountCache()
+  assert.equal(readOpenCodeAccount().access, 'st_expired')
+  assert.equal(openCodeAccountAccessToken(), undefined, 'expired tokens are not sent as bearer credentials')
+
+  const noPrefix = join(dir, 'wrong-prefix.db')
+  createCredentialDb(noPrefix, [{ active: 1, value: oauthValue('sk_not_an_account_token') }])
+  process.env.OPENCODE_DB_PATH = noPrefix
+  clearOpenCodeAccountCache()
+  assert.equal(readOpenCodeAccount().access, 'sk_not_an_account_token')
+  assert.equal(openCodeAccountAccessToken(), undefined)
+})
+
+test('account tokens get the anonymous request shape plus the OpenCode system phrase; API keys do not', async () => {
+  const user = { role: 'user', content: 'hi', timestamp: 1 }
+  const base = (apiKey) => ({
+    messages: [
+      { role: 'system', content: 'Be brief.', timestamp: 1 },
+      user,
+    ],
+  })
+
+  const account = applyAnonymousToolGate(base('st_ACCOUNT_token'), 'st_ACCOUNT_token')
+  const accountPrompt = getCurrentSystemPrompt(account.context.messages)
+  assert.ok(accountPrompt.includes(ACCOUNT_PHRASE), 'account requests carry the OpenCode phrase')
+  assert.equal(countOccurrences(accountPrompt, ACCOUNT_PHRASE), 1)
+  assert.match(accountPrompt, /<env>[\s\S]*Working directory:[\s\S]*<\/env>/)
+  assert.match(accountPrompt, /Be brief\./)
+  const accountTools = (account.context.messages)
+    .flatMap((message) => Array.isArray(message.toolsAdded) ? message.toolsAdded : [])
+    .map((tool) => tool.name)
+  assert.deepEqual(accountTools, ['read', 'shell'])
+  assert.equal(account.unavailable.length, 2)
+
+  const repeated = applyAnonymousToolGate(account.context, 'st_ACCOUNT_token')
+  const repeatedPrompt = getCurrentSystemPrompt(repeated.context.messages)
+  assert.equal(countOccurrences(repeatedPrompt, ACCOUNT_PHRASE), 1, 'phrase is not duplicated')
+  const repeatedTools = (repeated.context.messages)
+    .flatMap((message) => Array.isArray(message.toolsAdded) ? message.toolsAdded : [])
+    .map((tool) => tool.name)
+  assert.deepEqual(repeatedTools, ['read', 'shell'], 'existing admission tools are not duplicated')
+
+  const anon = applyAnonymousToolGate(base('public'), 'public')
+  const anonPrompt = getCurrentSystemPrompt(anon.context.messages)
+  assert.match(anonPrompt, /<env>[\s\S]*Working directory:[\s\S]*<\/env>/)
+  assert.ok(!anonPrompt.includes(ACCOUNT_PHRASE), 'anonymous requests do not require the account phrase')
+  assert.deepEqual(
+    anon.context.messages.flatMap((message) => Array.isArray(message.toolsAdded) ? message.toolsAdded : []).map((tool) => tool.name),
+    ['read', 'shell'],
+  )
+
+  const keyedContext = base('sk_fixture_key')
+  const keyed = applyAnonymousToolGate(keyedContext, 'sk_fixture_key')
+  assert.equal(keyed.context, keyedContext, 'non-account API keys are not reshaped')
+  assert.ok(!getCurrentSystemPrompt(keyed.context.messages).includes(ACCOUNT_PHRASE))
+
+  // A transcript with no system message gets both env and phrase in one system message.
+  const noSystem = applyAnonymousToolGate({ messages: [user] }, 'st_ACCOUNT_token')
+  const noSystemMessages = noSystem.context.messages.filter((message) => message.role === 'system')
+  assert.equal(noSystemMessages.length, 1)
+  const noSystemPrompt = getCurrentSystemPrompt(noSystem.context.messages)
+  assert.ok(noSystemPrompt.includes(ACCOUNT_PHRASE))
+  assert.equal(countOccurrences(noSystemPrompt, ACCOUNT_PHRASE), 1)
+  assert.match(noSystemPrompt, /<env>[\s\S]*Working directory:[\s\S]*<\/env>/)
+
+  // Structured system content gets a text part without losing the original part.
+  const structured = applyAnonymousToolGate(
+    {
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: 'Structured prompt' }], timestamp: 1 },
+        user,
+      ],
+    },
+    'st_ACCOUNT_token',
+  )
+  const structuredText = JSON.stringify(structured.context.messages)
+  assert.ok(structuredText.includes(ACCOUNT_PHRASE))
+  assert.ok(structuredText.includes('Structured prompt'))
+})
+
+test('compaction prompt swapping applies to account tokens but not ordinary API keys', () => {
+  const piPrompt = 'You are a context summarization assistant. Summarize.'
+  for (const apiKey of ['public', 'st_ACCOUNT_token']) {
+    const legacy = swapCompactionPrompt({ systemPrompt: piPrompt, messages: [] }, apiKey)
+    assert.ok(legacy.systemPrompt.includes('context summarization agent'), apiKey)
+    const transcript = normalizeContext({ systemPrompt: piPrompt, messages: [{ role: 'user', content: 'summarize', timestamp: 1 }] })
+    const swapped = swapCompactionPrompt(transcript, apiKey)
+    assert.match(getCurrentSystemPrompt(swapped.messages), /context summarization agent/, apiKey)
+  }
+  const keyed = { systemPrompt: piPrompt, messages: [] }
+  assert.equal(swapCompactionPrompt(keyed, 'sk_fixture_key'), keyed)
+})
+
+test('provider streaming and probing send the account bearer with shaped tools, environment, and phrase', async () => {
+  const provider = zenProvider()
+  const model = provider.getModels().find((candidate) => candidate.api === 'openai-completions')
+  assert.ok(model)
+  const context = {
+    systemPrompt: 'Be brief.',
+    messages: [{ role: 'user', content: 'hi', timestamp: 1 }],
+  }
+  let body
+  let headers
+  await provider
+    .streamSimple(model, context, {
+      apiKey: 'st_ACCOUNT_stream_token',
+      maxRetries: 0,
+      fetch: async (_url, init) => {
+        body = JSON.parse(init.body)
+        headers = new Headers(init.headers)
+        return refused()
+      },
+    })
+    .result()
+  assert.equal(headers.get('authorization'), 'Bearer st_ACCOUNT_stream_token')
+  assert.deepEqual(body.tools.map((tool) => tool.function.name), ['read', 'shell'])
+  const prompt = systemText(body)
+  assert.ok(prompt.includes('Be brief.'))
+  assert.equal(countOccurrences(prompt, ACCOUNT_PHRASE), 1)
+  assert.equal(countOccurrences(prompt, 'Working directory:'), 1)
+
+  let keyedBody
+  await provider
+    .streamSimple(model, context, {
+      apiKey: 'sk_fixture_key',
+      maxRetries: 0,
+      fetch: async (_url, init) => {
+        keyedBody = JSON.parse(init.body)
+        return refused()
+      },
+    })
+    .result()
+  const keyedPrompt = systemText(keyedBody)
+  assert.ok(!keyedPrompt.includes(ACCOUNT_PHRASE))
+  assert.equal(countOccurrences(keyedPrompt, 'Working directory:'), 0)
+  assert.equal(keyedBody.tools, undefined, 'ordinary API keys keep the caller tool set')
+  assert.ok(!JSON.stringify(keyedBody.messages).includes('admission'))
+
+  const probed = []
+  await probeModel(model, {
+    provider,
+    apiKey: 'st_ACCOUNT_probe_token',
+    maxTokens: 16,
+    fetchImpl: async (_url, init) => {
+      probed.push({ body: JSON.parse(init.body), headers: new Headers(init.headers) })
+      return refused()
+    },
+  })
+  assert.ok(probed.length > 0, 'the probe reached the transport')
+  assert.equal(probed[0].headers.get('authorization'), 'Bearer st_ACCOUNT_probe_token')
+  assert.deepEqual(probed[0].body.tools.map((tool) => tool.function.name), ['read', 'shell'])
+  const probePrompt = systemText(probed[0].body)
+  assert.equal(countOccurrences(probePrompt, ACCOUNT_PHRASE), 1)
+  assert.equal(countOccurrences(probePrompt, 'Working directory:'), 1)
+})
+
+function makeHost() {
+  const registered = []
+  const routes = new Map()
+  const disposers = []
+  const collect = (fn) => {
+    const disposer = fn()
+    if (typeof disposer === 'function') disposers.push(disposer)
+  }
+  const webCtx = {
+    webServer: {
+      register: ({ path, handler }) => {
+        routes.set(path, handler)
+        return () => routes.delete(path)
+      },
+    },
+    effect: collect,
+  }
+  const ctx = {
+    llm: {
+      registerAdapter: (providers, adapter) => registered.push([providers, adapter]),
+    },
+    get: () => undefined,
+    inject: (requires, applyChild) => {
+      if (requires.includes('webServer')) applyChild(webCtx)
+    },
+    effect: collect,
+  }
+  return {
+    ctx,
+    routes,
+    registered,
+    dispose() {
+      while (disposers.length > 0) {
+        try {
+          disposers.pop()()
+        } catch {
+          // Test cleanup should try every disposer.
+        }
+      }
+    },
+  }
+}
+
+async function mount(t, { dbPath, config }) {
+  const home = await tempDir(t, 'opf-account-home-')
+  const previousHome = process.env.DSH_HOME
+  const previousFetch = globalThis.fetch
+  const previousTls = process.env.DSH_OPENCODE_FREE_TLS_CIPHERS
+  process.env.DSH_HOME = home
+  process.env.OPENCODE_DB_PATH = dbPath
+  process.env.DSH_OPENCODE_FREE_TLS_CIPHERS = 'default'
+  globalThis.fetch = async () => new Response('offline', { status: 503 })
+  clearOpenCodeAccountCache()
+  const host = makeHost()
+  apply(host.ctx, config)
+  assert.deepEqual(host.registered[0][0], [PROVIDER_ID])
+  t.after(() => {
+    host.dispose()
+    globalThis.fetch = previousFetch
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    if (previousTls === undefined) delete process.env.DSH_OPENCODE_FREE_TLS_CIPHERS
+    else process.env.DSH_OPENCODE_FREE_TLS_CIPHERS = previousTls
+    clearOpenCodeAccountCache()
+  })
+  return {
+    host,
+    adapter: host.registered[0][1],
+    profile: host.registered[0][1].config.profiles().get(PROVIDER_ID),
+  }
+}
+
+test('Config defaults account use on and preserves an explicit opt-out', () => {
+  assert.equal(Config({}).useOpenCodeAccount, true)
+  assert.equal(Config({ apiKey: 'fixture-key' }).useOpenCodeAccount, true)
+  assert.equal(Config({ useOpenCodeAccount: false }).useOpenCodeAccount, false)
+})
+
+test('apply resolves credentials in config, env, active account, public order and respects opt-out', async (t) => {
+  savedEnv(t, [ZEN_API_KEY_ENV])
+  delete process.env[ZEN_API_KEY_ENV]
+  const dir = await tempDir(t, 'opf-account-apply-')
+  const dbPath = join(dir, 'opencode.db')
+  createCredentialDb(dbPath, [
+    { active: 1, time_updated: 1, value: oauthValue('st_ACCOUNT_apply_token') },
+  ])
+
+  const fromAccount = await mount(t, { dbPath, config: {} })
+  const resolve = () => fromAccount.adapter.config.resolveApiKey(PROVIDER_ID, fromAccount.profile)
+  assert.equal(await resolve(), 'st_ACCOUNT_apply_token')
+  assert.equal(await fromAccount.adapter.config.resolveApiKey('other-provider', fromAccount.profile), undefined)
+
+  process.env[ZEN_API_KEY_ENV] = 'env_fixture_key'
+  assert.equal(await resolve(), 'env_fixture_key')
+
+  const fromConfig = await mount(t, { dbPath, config: { apiKey: '  config_fixture_key  ' } })
+  assert.equal(
+    await fromConfig.adapter.config.resolveApiKey(PROVIDER_ID, fromConfig.profile),
+    'config_fixture_key',
+  )
+
+  const optedOut = await mount(t, { dbPath, config: { useOpenCodeAccount: false } })
+  assert.equal(await optedOut.adapter.config.resolveApiKey(PROVIDER_ID, optedOut.profile), 'env_fixture_key')
+
+  delete process.env[ZEN_API_KEY_ENV]
+  const optedOutAnonymous = await mount(t, { dbPath, config: { useOpenCodeAccount: false } })
+  assert.equal(await optedOutAnonymous.adapter.config.resolveApiKey(PROVIDER_ID, optedOutAnonymous.profile), 'public')
+
+  const missing = await mount(t, { dbPath: join(dir, 'missing.db'), config: {} })
+  assert.equal(await missing.adapter.config.resolveApiKey(PROVIDER_ID, missing.profile), 'public')
+
+  const expiredPath = join(dir, 'expired.db')
+  createCredentialDb(expiredPath, [
+    { active: 1, value: oauthValue('st_expired_apply', { expires: Date.now() - 1000 }) },
+  ])
+  const expired = await mount(t, { dbPath: expiredPath, config: {} })
+  assert.equal(await expired.adapter.config.resolveApiKey(PROVIDER_ID, expired.profile), 'public')
+})
+
+test('apply profile carries the complete image-budget fields DSH expects for attachments', async (t) => {
+  const dir = await tempDir(t, 'opf-account-profile-')
+  const mounted = await mount(t, { dbPath: join(dir, 'missing.db'), config: {} })
+  const profile = mounted.profile
+  assert.equal(profile.provider, PROVIDER_ID)
+  assert.equal(profile.maxRequestImageBytes, 20 * 1024 * 1024)
+  assert.equal(profile.maxRequestImages, 50)
+  assert.equal(profile.imageOffloadCountQuantum, 10)
+  assert.equal(profile.requestImageBudgetCount, 20)
+  assert.equal(profile.requestImagePixelBudget, 2048 * 2048)
+  assert.equal(profile.maxImageBytes, 1024 * 1024)
+  assert.equal('requestImageMaxBytes' in profile, false)
+
+  const budget = resolveImageRequestBudget({ inputLimits: {} }, profile)
+  assert.equal(budget.maxPixels, 2048 * 2048)
+  assert.equal(budget.maxImageBytes, 786432)
+})

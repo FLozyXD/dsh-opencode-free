@@ -20,6 +20,7 @@ import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import type { Catalog } from "./catalog.js";
 import { OPENCODE_TLS_CIPHERS, needsOpenCodeCiphers } from "./zen-tls.js";
 import { OPENCODE_TOOLS, OPENCODE_TOOL_HOSTS, opencodeDeclaration, toHostArguments, toWireArguments } from "./opencode-tools.js";
+import { isOpenCodeAccountToken } from "./opencode-account.js";
 
 export const PROVIDER_ID = "opencode-zen-free";
 export const BASE_URL = "https://opencode.ai/inference/openai/v1";
@@ -132,6 +133,11 @@ export const OPENCODE_CLIENT = "cli";
 export const OPENCODE_PROJECT = createHash("sha1").update("global").digest("hex");
 /** The literal credential the free tier runs on; there is no other. */
 const ANONYMOUS_KEY = "public";
+/** Account OAuth access tokens need the same free-tier request shaping as anonymous. */
+function isShapedKey(apiKey: unknown): boolean {
+  const key = typeof apiKey === "string" && apiKey.trim() ? apiKey.trim() : ANONYMOUS_KEY;
+  return key === ANONYMOUS_KEY || isOpenCodeAccountToken(key);
+}
 
 /**
  * Static free-tier gate headers. Must stay in sync with requestOptions().
@@ -535,8 +541,8 @@ export function toTranscript<T>(context: T): T | TranscriptContext {
  * content, requests with tools, or keyed requests.
  */
 export function swapCompactionPrompt<T>(context: T, apiKey: unknown): T {
-  const key = typeof apiKey === "string" && apiKey.trim() ? apiKey : "public";
-  if (key !== "public") return context;
+  const key = typeof apiKey === "string" && apiKey.trim() ? apiKey.trim() : "public";
+  if (!isShapedKey(key)) return context;
   if (!context || typeof context !== "object") return context;
   const sys = (context as { systemPrompt?: unknown }).systemPrompt;
   if (typeof sys === "string") {
@@ -607,6 +613,37 @@ const ENVIRONMENT_BLOCK = [
   "</env>",
 ].join("\n");
 const ENVIRONMENT_PATTERN = /<env>[\s\S]*Working directory:[\s\S]*<\/env>/;
+/**
+ * Account-authenticated inference checks for OpenCode's identity sentence in
+ * the system prompt. Anonymous requests did not require it; account requests
+ * answer FreeUsageLimitError (429) without it.
+ */
+const OPENCODE_ACCOUNT_SYSTEM_PREFIX =
+  "You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish your goals using the tools you have available.";
+const OPENCODE_ACCOUNT_PROMPT_MARKER = "You are an AI agent running in OpenCode";
+
+function withOpenCodeAccountPrompt(messages: TranscriptMessage[]): TranscriptMessage[] {
+  if ((getCurrentSystemPrompt(messages as Parameters<typeof getCurrentSystemPrompt>[0]) ?? "").includes(OPENCODE_ACCOUNT_PROMPT_MARKER)) {
+    return messages;
+  }
+  const lead = messages.findIndex((message) => message?.role === "system");
+  if (lead < 0) {
+    return [{ role: "system", content: OPENCODE_ACCOUNT_SYSTEM_PREFIX, timestamp: Date.now() }, ...messages];
+  }
+  return messages.map((message, i) => {
+    if (i !== lead) return message;
+    if (typeof message.content === "string") {
+      return { ...message, content: `${OPENCODE_ACCOUNT_SYSTEM_PREFIX}\n\n${message.content}` };
+    }
+    if (Array.isArray(message.content)) {
+      return {
+        ...message,
+        content: [{ type: "text", text: OPENCODE_ACCOUNT_SYSTEM_PREFIX }, ...message.content],
+      };
+    }
+    return { ...message, content: OPENCODE_ACCOUNT_SYSTEM_PREFIX };
+  });
+}
 /**
  * Anonymous requests present these host tools under other names. The inference
  * gate refuses a tool set that declares them by their host names (observed
@@ -728,13 +765,13 @@ export function applyAnonymousToolGate<T>(
   context: T,
   apiKey: unknown,
 ): { context: T } & CallRestoration {
-  const key = typeof apiKey === "string" && apiKey.trim() ? apiKey : "public";
+  const key = typeof apiKey === "string" && apiKey.trim() ? apiKey.trim() : "public";
   const msgs = (context as { messages?: unknown } | null)?.messages as TranscriptMessage[] | undefined;
   // The gate operates on the transcript, because that is all a pi-ai 0.87+
   // provider reads: `context.tools` is not merely ignored, it is unreachable. On rc.1
   // (pi-ai 0.85) the old shape was correct, and the two are not compatible —
   // which is why the peer pin is exact rather than a union.
-  if (key !== "public" || !Array.isArray(msgs)) return { context };
+  if (!isShapedKey(key) || !Array.isArray(msgs)) return { context };
   const current = getCurrentTools(msgs as Parameters<typeof getCurrentTools>[0]);
   const has = (name: string) => current.some((t) => t.name === name);
   const hostShell = has("shell") ? undefined : HOST_SHELLS.find(has);
@@ -812,6 +849,7 @@ export function applyAnonymousToolGate<T>(
       : [createInitialSystemMessage(undefined, stubs as never) as unknown as TranscriptMessage, ...messages];
   }
   messages = withEnvironmentBlock(messages);
+  if (isOpenCodeAccountToken(key)) messages = withOpenCodeAccountPrompt(messages);
   return { context: { ...(context as Record<string, unknown>), messages } as T, hostShell, restoreRead, restoreTimeout, restoreSummary, disguised, unavailable };
 }
 
@@ -1384,7 +1422,7 @@ async function probeOnce(model: Model<Api>, deps: ProbeDeps): Promise<ProbeOutco
       // needs any reply, so it asks for the cheapest one.
       reasoning: "low",
       // The last gate before the bytes leave. See enforceAnonymousTools.
-      onPayload: (payload: unknown) => apiKey === "public" ? enforceAnonymousTools(payload) : payload,
+      onPayload: (payload: unknown) => isShapedKey(apiKey) ? enforceAnonymousTools(payload) : payload,
       // A probe must not spend a second call confirming anything: without this
       // a 429 costs three requests instead of one, because the SDK's default
       // retry policy treats a rate limit as worth repeating. Production retries

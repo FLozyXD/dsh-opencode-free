@@ -40,6 +40,7 @@ import {
 } from "./zen-provider.js";
 import type { ProbeStreamer } from "./zen-provider.js";
 import { needsOpenCodeCiphers, zenHttpsFetch } from "./zen-tls.js";
+import { openCodeAccountAccessToken } from "./opencode-account.js";
 
 export {
   BASE_URL,
@@ -83,9 +84,11 @@ const CATALOG_ROUTE = "/dsh-opencode-free/api/catalog";
 const REFRESH_ROUTE = "/dsh-opencode-free/api/refresh";
 const PROBE_ROUTE = "/dsh-opencode-free/api/probe";
 
-/** Plugin configuration: only the optional Zen key. Everything else is automatic. */
+/** Plugin configuration: the optional Zen key and automatic local-account fallback. */
 export interface Config {
   readonly apiKey?: string | undefined;
+  /** Use the active local OpenCode OAuth account when no key is configured. Defaults to true. */
+  readonly useOpenCodeAccount?: boolean | undefined;
   // Volatile: DSH only serves configForms rows (and accepts live writes) for
   // volatile fields. Without this flag the detail-page card has no scope and
   // renders nothing. Cordis delivers a live Volatile ref at runtime; the
@@ -96,6 +99,7 @@ export interface Config {
 
 export const Config = z.object({
   apiKey: z.string(),
+  useOpenCodeAccount: z.boolean().default(true),
   hiddenModels: z.array(z.string()).default([]).volatile(),
 });
 
@@ -116,10 +120,11 @@ const PI_AI_AUTH_CONTEXT: AuthContext = Object.freeze({
 });
 
 /**
- * v1 carries no persisted login: the key comes from plugin config or the
- * environment on every request. The store below only satisfies the
- * `PiAiAdapter` seam (which requires an explicit store so a collection
- * rebuild never forgets who is signed in); it holds nothing.
+ * v1 carries no persisted login in DSH: each request resolves the key from
+ * plugin config, the environment, or (read-only) OpenCode's local credential
+ * database. The store below only satisfies the `PiAiAdapter` seam (which
+ * requires an explicit store so a collection rebuild never forgets who is
+ * signed in); it holds nothing.
  */
 class EphemeralCredentialStore {
   async read(): Promise<Credential | undefined> {
@@ -345,8 +350,16 @@ function registerCatalogRoutes(ctx: HostContext, catalog: Catalog): void {
 
 export function apply(ctx: HostContext, config?: Config): void {
   const configuredKey = config?.apiKey?.trim() || undefined;
+  const useOpenCodeAccount = config?.useOpenCodeAccount !== false;
+  // Priority: explicit plugin key -> OPENCODE_API_KEY -> active OpenCode
+  // account OAuth token -> anonymous `public`. The account token is read
+  // fresh from OpenCode's local database (read-only), so signing in or
+  // switching accounts in OpenCode is picked up without restarting DSH.
   const getConfigKey = (): string | undefined =>
-    configuredKey || process.env[ZEN_API_KEY_ENV]?.trim() || undefined;
+    configuredKey ||
+    process.env[ZEN_API_KEY_ENV]?.trim() ||
+    (useOpenCodeAccount ? openCodeAccountAccessToken() : undefined) ||
+    undefined;
 
   // Zen's own model list owns WHICH free models exist; the probe says which of
   // them actually answer. Built eagerly so the provider, the picker and the panel share one instance:
@@ -436,8 +449,11 @@ export function apply(ctx: HostContext, config?: Config): void {
     streamIdleTimeoutMs: 600 * 1_000,
     timeoutMs: 180_000,
     maxRequestImageBytes: 20 * 1024 * 1024,
+    maxRequestImages: 50,
+    imageOffloadCountQuantum: 10,
+    requestImageBudgetCount: 20,
     requestImagePixelBudget: 2048 * 2048,
-    requestImageMaxBytes: 1024 * 1024,
+    maxImageBytes: 1024 * 1024,
     retryPolicy: resolveRetryPolicy(undefined, "opencode-free retryPolicy"),
     cacheRetention: "short" as const,
     transport: "sse" as const,
@@ -448,9 +464,9 @@ export function apply(ctx: HostContext, config?: Config): void {
     auth,
     resolveApiKey: async (route: string) => {
       if (route !== PROVIDER_ID) return undefined;
-      // No try/catch: getConfigKey() is config-or-env-or-"public" and cannot
-      // throw. The catch was unreachable and advertised an AUTH_FAILED class
-      // that could never be produced.
+      // No try/catch: getConfigKey() is config-or-env-or-account-or-"public"
+      // and cannot throw. The catch was unreachable and advertised an
+      // AUTH_FAILED class that could never be produced.
       return getConfigKey() ?? "public";
     },
     resolveAttachments: () => ctx.get("attachments"),
