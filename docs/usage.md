@@ -139,7 +139,32 @@ The same section shows per-account activity and quota:
   that account's local token; expired credentials are skipped. Console API
   failures show an allowlisted reason and HTTP status (unauthorized, forbidden,
   rate-limited, network, timeout, invalid, expired, unusable), never a token or
-  raw upstream body. The usage panel does not consume inference quota.
+  raw upstream body. Reading the panel does not consume inference quota.
+
+**Check quota** answers the question the Console APIs cannot: which local
+accounts can still make inference requests. When you press it, the host sends
+exactly one minimal inference request per usable account — the same shaped
+request the plugin uses for account inference, capped at 16 output tokens, with
+no channel fallback and no retry — and labels each account:
+
+- **Quota OK** — the account got a non-error answer. An admitted 2xx with no
+  visible text still counts, because a reasoning model may spend the whole
+  output ceiling on thinking.
+- **Quota exhausted** — the upstream returned a 429 or its quota marker. The API
+  does not separate quota exhaustion from a short rate limit, so a 429 is
+  reported as quota.
+- **Check failed** — with an allowlisted reason (expired, unusable,
+  unauthorized, forbidden, network, timeout, model, http) and HTTP status when
+  one exists.
+
+Expired and unusable accounts are reported locally and send nothing. Checking
+spends inference quota only when the button is pressed; opening the panel or
+refreshing usage never does. Results stay in memory with a check time, ride
+along with later usage refreshes, and are dropped when the account leaves the
+local database. Checks run in parallel; a second click while a check is still
+running shares the same run. The check uses the model currently effective in
+the catalogue, so a model routing refusal is reported as `model`, not as a
+quota verdict.
 
 Account selection, usage values and quota values are plugin configuration and
 cache only; no credentials are written to the panel or logs.
