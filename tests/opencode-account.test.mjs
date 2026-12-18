@@ -746,6 +746,7 @@ test('account check route spends one request per usable account, never echoes to
   ])
   const mounted = await mount(t, { dbPath, config: {} })
   const inference = []
+  const traceCalls = []
   const usageCsv =
     'day,user_type,user_id,user_name,provider,model,requests,input_tokens,output_tokens,' +
     'cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,cost_micro_cents,cost_usd\r\n' +
@@ -759,6 +760,10 @@ test('account check route spends one request per usable account, never echoes to
   globalThis.fetch = async (url, init = {}) => {
     const target = String(url)
     const headers = init.headers ?? {}
+    if (target === 'https://opencode.ai/cdn-cgi/trace') {
+      traceCalls.push(new Headers(headers))
+      return plainResponse(200, 'fl=test\nh=opencode.ai\nip=198.51.100.23\nts=1\n')
+    }
     if (target.includes('/inference/openai/v1/')) {
       inference.push({
         url: target,
@@ -783,9 +788,13 @@ test('account check route spends one request per usable account, never echoes to
   assert.ok(!JSON.stringify(checked.body).includes('rt_fixture'))
   const byId = Object.fromEntries(checked.body.accounts.map((row) => [row.id, row]))
   assert.equal(byId['1'].check.status, 'ok')
+  assert.equal(byId['1'].check.ip, '198.51.100.23', 'the successful check carries the public IP it used')
   assert.equal(byId['2'].check.status, 'error')
   assert.equal(byId['2'].check.reason, 'expired')
+  assert.equal('ip' in byId['2'].check, false, 'a local expired verdict did not probe from an IP')
   assert.equal(byId['2'].usable, false)
+  assert.equal(traceCalls.length, 1)
+  assert.equal(traceCalls[0].get('authorization'), null, 'the trace request carries no account token')
 
   const wrongMethod = await callRoute(mounted.host, path, 'GET')
   assert.equal(wrongMethod.status, 405)

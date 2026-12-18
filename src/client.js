@@ -127,6 +127,7 @@ window.__ModuleLoader__.load({
 			"accounts.checkOk": "额度正常",
 			"accounts.checkQuota": "额度用尽",
 			"accounts.checkError": "检查失败",
+			"accounts.checkIp": "IP",
 			"accounts.checkedAt": "检查于",
 			"accounts.loading": "正在读取本地账号与用量…",
 			"accounts.loadFailed": "读取账号信息失败，宿主暂时没有回应。",
@@ -239,6 +240,7 @@ window.__ModuleLoader__.load({
 			"accounts.checkOk": "Quota OK",
 			"accounts.checkQuota": "Quota exhausted",
 			"accounts.checkError": "Check failed",
+			"accounts.checkIp": "IP",
 			"accounts.checkedAt": "Checked",
 			"accounts.loading": "Loading local accounts and usage…",
 			"accounts.loadFailed": "Could not load account details — the host did not answer.",
@@ -777,6 +779,27 @@ window.__ModuleLoader__.load({
 
 		var ACCOUNT_CHECK_STATUSES = { ok: true, quota: true, error: true };
 
+		/** The host validates with node:net; re-check the shape before rendering JSON. */
+		function readCheckIp(value) {
+			if (typeof value !== "string") return null;
+			var ip = value.trim();
+			if (ip.length === 0 || ip.length > 45) return null;
+			if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+				var octets = ip.split(".");
+				for (var i = 0; i < octets.length; i++) {
+					if (Number(octets[i]) > 255) return null;
+				}
+				return ip;
+			}
+			if (ip.indexOf(":") === -1 || !/^[0-9a-fA-F:.]+$/.test(ip) || typeof URL !== "function") return null;
+			try {
+				var parsed = new URL("http://[" + ip + "]/");
+				return parsed.hostname !== "" ? ip : null;
+			} catch (error) {
+				return null;
+			}
+		}
+
 		/**
 		 * Normalize one live quota-check result. A malformed entry is dropped
 		 * (the account simply has no check line), never rendered as a verdict.
@@ -792,6 +815,8 @@ window.__ModuleLoader__.load({
 			}
 			var httpStatus = finiteNumber(payload.httpStatus);
 			if (httpStatus !== null && httpStatus > 0) check.httpStatus = Math.floor(httpStatus);
+			var ip = readCheckIp(payload.ip);
+			if (ip !== null) check.ip = ip;
 			return check;
 		}
 
@@ -2016,6 +2041,9 @@ window.__ModuleLoader__.load({
 				if (status !== "ok") {
 					var issue = accountIssueText(t, account.check);
 					if (issue !== "") parts.push(issue);
+				}
+				if (typeof account.check.ip === "string" && account.check.ip !== "") {
+					parts.push(t("accounts.checkIp") + " " + account.check.ip);
 				}
 				var stamp = stampOf(account.check.checkedAt);
 				if (stamp !== "") parts.push(t("accounts.checkedAt") + " " + stamp);

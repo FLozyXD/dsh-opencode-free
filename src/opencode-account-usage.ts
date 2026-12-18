@@ -7,6 +7,7 @@
  * access/refresh values. Network failures are reduced to an allowlisted reason
  * code; upstream bodies/errors are never echoed or logged.
  */
+import { isIP } from "node:net";
 import {
   isOpenCodeAccountExpired,
   isOpenCodeAccountUsable,
@@ -36,11 +37,13 @@ export interface OpenCodeAccountQuotaCheck {
   readonly status: OpenCodeAccountCheckStatus;
   readonly reason?: OpenCodeAccountIssueReason;
   readonly httpStatus?: number;
+  /** Public egress IP seen by opencode.ai for this check, when available. */
+  readonly ip?: string;
   readonly checkedAt: number;
 }
 
-/** Raw outcome of one probe request, before the service stamps the time. */
-export type OpenCodeAccountCheckOutcome = Omit<OpenCodeAccountQuotaCheck, "checkedAt">;
+/** Raw outcome of one probe request, before the service stamps the time and IP. */
+export type OpenCodeAccountCheckOutcome = Omit<OpenCodeAccountQuotaCheck, "checkedAt" | "ip">;
 
 /**
  * Sends one minimal inference request with this account's credential. Injected
@@ -202,6 +205,11 @@ const USAGE_URL = `${BASE_ORIGIN}/console/api/v2/usage/export?range=${OPENCODE_U
 const BUDGETS_URL = `${BASE_ORIGIN}/console/api/policies/current-budgets`;
 const GO_USAGE_URL = `${BASE_ORIGIN}/zen/go/v1/usage`;
 const GO_WINDOWS = ["rolling", "weekly", "monthly"] as const;
+// Same origin as Zen, so the address reflects the egress path to opencode.ai
+// rather than a third-party echo service. No credential is sent to it.
+const TRACE_URL = `${BASE_ORIGIN}/cdn-cgi/trace`;
+const EGRESS_IP_TIMEOUT_MS = 5_000;
+const TRACE_MAX_LENGTH = 8_192;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -245,6 +253,31 @@ async function callText(
     const name = isRecord(error) && typeof error.name === "string" ? error.name : "";
     return { ok: false, reason: name === "TimeoutError" || name === "AbortError" ? "timeout" : "network" };
   }
+}
+
+function parseEgressIp(text: string): string | undefined {
+  if (text.length > TRACE_MAX_LENGTH) return undefined;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith("ip=")) continue;
+    const candidate = line.slice(3).trim();
+    return isIP(candidate) === 0 ? undefined : candidate;
+  }
+  return undefined;
+}
+
+/**
+ * Best-effort public IP for this check run. Any lookup failure simply omits
+ * the address; it must never change the quota verdict.
+ */
+async function fetchEgressIp(fetchImpl: UsageFetch, timeoutMs: number): Promise<string | undefined> {
+  const result = await callText(
+    fetchImpl,
+    TRACE_URL,
+    { accept: "text/plain" },
+    Math.min(timeoutMs, EGRESS_IP_TIMEOUT_MS),
+  );
+  if (!result.ok) return undefined;
+  return parseEgressIp(result.text);
 }
 
 function parseCsv(text: string): string[][] | undefined {
@@ -771,9 +804,13 @@ export function createOpenCodeAccountService(deps: OpenCodeAccountUsageDeps = {}
     };
   }
 
-  async function checkOne(record: OpenCodeAccountRecord): Promise<OpenCodeAccountQuotaCheck> {
+  async function checkOne(
+    record: OpenCodeAccountRecord,
+    egressIp: Promise<string | undefined>,
+  ): Promise<OpenCodeAccountQuotaCheck> {
     const at = now();
     let outcome: OpenCodeAccountCheckOutcome;
+    let ip: string | undefined;
     if (!isOpenCodeAccountUsable(record, at)) {
       outcome = {
         status: "error",
@@ -782,13 +819,20 @@ export function createOpenCodeAccountService(deps: OpenCodeAccountUsageDeps = {}
     } else if (deps.checkAccount === undefined) {
       outcome = { status: "error", reason: "unusable" };
     } else {
-      try {
-        outcome = sanitizeCheck(await deps.checkAccount(record));
-      } catch {
-        outcome = { status: "error", reason: "network" };
-      }
+      const checker = deps.checkAccount;
+      const probe: Promise<OpenCodeAccountCheckOutcome> = Promise.resolve()
+        .then(() => checker(record))
+        .then((result) => sanitizeCheck(result))
+        .catch((): OpenCodeAccountCheckOutcome => ({ status: "error", reason: "network" }));
+      const [checked, address] = await Promise.all([probe, egressIp]);
+      outcome = checked;
+      ip = address;
     }
-    return { ...outcome, checkedAt: now() };
+    return {
+      ...outcome,
+      ...(ip === undefined ? {} : { ip }),
+      checkedAt: now(),
+    };
   }
 
   return {
@@ -803,10 +847,16 @@ export function createOpenCodeAccountService(deps: OpenCodeAccountUsageDeps = {}
         for (const id of checks.keys()) {
           if (!present.has(id)) checks.delete(id);
         }
+        const egressIp: Promise<string | undefined> =
+          deps.checkAccount !== undefined &&
+          records.some((record) => isOpenCodeAccountUsable(record, now()))
+            ? fetchEgressIp(fetchImpl, timeoutMs)
+            : Promise.resolve(undefined);
         // Parallel: one request per account, each bounded by the probe's own
-        // timeout, so N accounts do not multiply the wait.
+        // timeout, so N accounts do not multiply the wait. The lookup is shared
+        // by the run: every account checked now sees the same egress address.
         const results = await Promise.all(records.map(async (record): Promise<[string, OpenCodeAccountQuotaCheck]> => {
-          const check = await checkOne(record);
+          const check = await checkOne(record, egressIp);
           return [record.id, check];
         }));
         for (const [id, check] of results) {

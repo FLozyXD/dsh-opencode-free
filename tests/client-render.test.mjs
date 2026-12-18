@@ -1880,12 +1880,18 @@ const CHECKED_SNAPSHOT = {
   ...ACCOUNT_SNAPSHOT,
   accounts: ACCOUNT_SNAPSHOT.accounts.map((account) => {
     if (account.id === 'acct-one') {
-      return { ...account, check: { status: 'ok', checkedAt: 1760000100000 } }
+      return { ...account, check: { status: 'ok', ip: '198.51.100.23', checkedAt: 1760000100000 } }
     }
     if (account.id === 'acct-two') {
       return {
         ...account,
-        check: { status: 'quota', reason: 'ratelimited', httpStatus: 429, checkedAt: 1760000100000 },
+        check: {
+          status: 'quota',
+          reason: 'ratelimited',
+          httpStatus: 429,
+          ip: '2001:db8::77',
+          checkedAt: 1760000100000,
+        },
       }
     }
     if (account.id === 'acct-expired') {
@@ -1893,7 +1899,13 @@ const CHECKED_SNAPSHOT = {
     }
     return {
       ...account,
-      check: { status: 'error', reason: 'network', httpStatus: 503, checkedAt: 1760000100000 },
+      check: {
+        status: 'error',
+        reason: 'network',
+        httpStatus: 503,
+        ip: '1.2.3.999',
+        checkedAt: 1760000100000,
+      },
     }
   }),
 }
@@ -1940,9 +1952,16 @@ test('the check button POSTs one live check and renders per-account verdicts', a
     const one = cards.find((card) => card.text.includes('one@example.com'))
     const two = cards.find((card) => card.text.includes('two@example.com'))
     const bad = cards.find((card) => card.text.includes('bad@example.com'))
-    assert.ok(one.text.includes('额度正常') && one.text.includes('检查于'))
-    assert.ok(two.text.includes('额度用尽') && two.text.includes('被限流 · HTTP 429'))
+    assert.ok(
+      one.text.includes('额度正常') && one.text.includes('IP 198.51.100.23') && one.text.includes('检查于'),
+      'an IPv4 address is shown with the healthy check',
+    )
+    assert.ok(
+      two.text.includes('额度用尽') && two.text.includes('被限流 · HTTP 429') && two.text.includes('IP 2001:db8::77'),
+      'the exhausted quota carries the IP it was checked from, including IPv6',
+    )
     assert.ok(bad.text.includes('检查失败') && bad.text.includes('网络错误 · HTTP 503'))
+    assert.ok(!bad.text.includes('1.2.3.999'), 'a malformed IP from a payload is dropped, not rendered')
 
     phase = 'fail'
     mounted.findButton('检查额度').props.onClick()
@@ -2049,6 +2068,7 @@ test('account labels follow the English locale', async () => {
     assert.ok(texts.some((text) => text.includes('Quota exhausted')))
     assert.ok(texts.includes('Check failed'))
     assert.ok(texts.some((text) => text.includes('Rate limited · HTTP 429')))
+    assert.ok(texts.some((text) => text.includes('IP 198.51.100.23')))
     assert.ok(texts.includes('Total tokens'))
     assert.ok(texts.includes('Free tier: the upstream exposes no quota API data.'))
     assert.ok(texts.includes('In use: one@example.com · acct-one'))
