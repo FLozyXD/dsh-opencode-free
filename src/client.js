@@ -52,6 +52,7 @@ window.__ModuleLoader__.load({
 		var CATALOG_URL = "/dsh-opencode-free/api/catalog";
 		var REFRESH_URL = "/dsh-opencode-free/api/refresh";
 		var PROBE_URL = "/dsh-opencode-free/api/probe";
+		var ACCOUNTS_URL = "/dsh-opencode-free/api/accounts";
 
 		// ── dictionaries (zh/en inline; model ids are never translated) ──────
 		//
@@ -113,7 +114,51 @@ window.__ModuleLoader__.load({
 			"badge.thinking": "思考",
 			"legend.vision": "多模态视觉",
 			"legend.thinking": "思考推理",
-			"empty": "当前没有可显示的模型。"
+			"empty": "当前没有可显示的模型。",
+			"accounts.title": "OpenCode 账号",
+			"accounts.desc": "选择此插件调用的本地 OpenCode OAuth 账号；配置了 key 或环境变量时，key 仍然优先。",
+			"accounts.refresh": "刷新用量",
+			"accounts.refreshing": "刷新中…",
+			"accounts.loading": "正在读取本地账号与用量…",
+			"accounts.loadFailed": "读取账号信息失败，宿主暂时没有回应。",
+			"accounts.refreshFailed": "刷新账号用量失败，保留上次结果。",
+			"accounts.empty": "本地 OpenCode 数据库中没有 OAuth 账号。",
+			"accounts.auto": "跟随 OpenCode 激活账号",
+			"accounts.selected": "已选",
+			"accounts.active": "激活",
+			"accounts.expired": "已过期",
+			"accounts.unusable": "不可用",
+			"accounts.effectiveLabel": "当前生效",
+			"accounts.effectiveNone": "未使用本地账号（使用 key 或匿名 public）",
+			"accounts.selectedMissing": "所选账号不在本地数据库中，已回退为匿名（public）。",
+			"accounts.usage": "近 30 天用量",
+			"accounts.tokens": "总令牌",
+			"accounts.input": "输入",
+			"accounts.output": "输出",
+			"accounts.cacheRead": "缓存读取",
+			"accounts.cacheWrite": "缓存写入",
+			"accounts.requests": "请求",
+			"accounts.cost": "费用",
+			"accounts.usageUnavailable": "用量数据不可用",
+			"accounts.quota": "额度",
+			"accounts.quotaNone": "免费层：上游未提供额度接口数据。",
+			"accounts.quotaUnavailable": "额度数据不可用",
+			"accounts.budget": "预算",
+			"accounts.reset": "重置",
+			"accounts.window.rolling": "滚动窗口",
+			"accounts.window.weekly": "每周",
+			"accounts.window.monthly": "每月",
+			"accounts.status.ratelimited": "已限流",
+			"accounts.issue.expired": "凭据已过期",
+			"accounts.issue.unusable": "凭据不可用",
+			"accounts.issue.unauthorized": "未授权",
+			"accounts.issue.forbidden": "无权限",
+			"accounts.issue.ratelimited": "被限流",
+			"accounts.issue.network": "网络错误",
+			"accounts.issue.timeout": "请求超时",
+			"accounts.issue.invalid": "数据无效",
+			"accounts.issue.http": "上游错误",
+			"accounts.writeFailed": "切换账号失败"
 		};
 
 		var en = {
@@ -170,7 +215,51 @@ window.__ModuleLoader__.load({
 			"badge.thinking": "Thinking",
 			"legend.vision": "Multimodal vision",
 			"legend.thinking": "Reasoning",
-			"empty": "No models are available right now."
+			"empty": "No models are available right now.",
+			"accounts.title": "OpenCode account",
+			"accounts.desc": "Choose the local OpenCode OAuth account this plugin uses; a configured key or environment variable still takes priority.",
+			"accounts.refresh": "Refresh usage",
+			"accounts.refreshing": "Refreshing…",
+			"accounts.loading": "Loading local accounts and usage…",
+			"accounts.loadFailed": "Could not load account details — the host did not answer.",
+			"accounts.refreshFailed": "Could not refresh account usage; the previous result is kept.",
+			"accounts.empty": "No OAuth account was found in the local OpenCode database.",
+			"accounts.auto": "Follow the active OpenCode account",
+			"accounts.selected": "Selected",
+			"accounts.active": "Active",
+			"accounts.expired": "Expired",
+			"accounts.unusable": "Unusable",
+			"accounts.effectiveLabel": "In use",
+			"accounts.effectiveNone": "No local account (key or anonymous public)",
+			"accounts.selectedMissing": "The selected account is not in the local database, so requests fall back to anonymous public.",
+			"accounts.usage": "Usage, last 30 days",
+			"accounts.tokens": "Total tokens",
+			"accounts.input": "Input",
+			"accounts.output": "Output",
+			"accounts.cacheRead": "Cache read",
+			"accounts.cacheWrite": "Cache write",
+			"accounts.requests": "Requests",
+			"accounts.cost": "Cost",
+			"accounts.usageUnavailable": "Usage data is unavailable",
+			"accounts.quota": "Quota",
+			"accounts.quotaNone": "Free tier: the upstream exposes no quota API data.",
+			"accounts.quotaUnavailable": "Quota data is unavailable",
+			"accounts.budget": "Budget",
+			"accounts.reset": "Resets",
+			"accounts.window.rolling": "Rolling",
+			"accounts.window.weekly": "Weekly",
+			"accounts.window.monthly": "Monthly",
+			"accounts.status.ratelimited": "Rate limited",
+			"accounts.issue.expired": "Credential expired",
+			"accounts.issue.unusable": "Credential unusable",
+			"accounts.issue.unauthorized": "Unauthorized",
+			"accounts.issue.forbidden": "Forbidden",
+			"accounts.issue.ratelimited": "Rate limited",
+			"accounts.issue.network": "Network error",
+			"accounts.issue.timeout": "Timed out",
+			"accounts.issue.invalid": "Invalid response",
+			"accounts.issue.http": "Upstream error",
+			"accounts.writeFailed": "Could not switch account"
 		};
 
 		// ── locale resolution (live: read per lookup) ─────────────────────────
@@ -295,7 +384,35 @@ window.__ModuleLoader__.load({
 			".opf-capsule-skip{font-family:'SF Mono',Monaco,Menlo,Consolas,monospace;font-size:11px;color:#6B6B72}",
 			".opf-row-probing{background:rgba(0,113,227,.02)}",
 			".opf-row-probing:hover{background:rgba(0,113,227,.04)}",
-			".opf-row-waiting{opacity:.8}"
+			".opf-row-waiting{opacity:.8}",
+			".opf-accounts{margin:20px 0 16px;padding-top:16px;border-top:1px solid #E5E5EA}",
+			".opf-accounts-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}",
+			".opf-subtitle{font-size:15px;font-weight:600;line-height:1.4;color:#1D1D1F}",
+			".opf-subdesc{margin:4px 0 0;font-size:12px;line-height:1.6;color:#6B6B72}",
+			".opf-account-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}",
+			".opf-account{border:1px solid #E5E5EA;border-radius:12px;padding:12px 14px;background:#FFFFFF;box-shadow:0 1px 2px rgba(0,0,0,.02)}",
+			".opf-account-selected{border-color:#0071E3;background:rgba(0,113,227,.04)}",
+			".opf-account-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}",
+			".opf-account-pick{display:inline-flex;align-items:center;gap:8px;min-width:0;font-size:13px;font-weight:500;color:#1D1D1F;cursor:pointer}",
+			".opf-account-pick input{margin:0;accent-color:#0071E3}",
+			".opf-account-pick input:focus-visible{outline:2px solid #0071E3;outline-offset:2px}",
+			".opf-account-email{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+			".opf-account-id{margin-top:4px;font-size:11px;color:#6B6B72}",
+			".opf-account-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}",
+			".opf-badge-active{background:rgba(52,199,89,.10);color:#1B7F32;border:1px solid rgba(52,199,89,.25)}",
+			".opf-badge-choice{background:rgba(0,113,227,.10);color:#0060C0;border:1px solid rgba(0,113,227,.25)}",
+			".opf-badge-warn{background:rgba(255,149,0,.10);color:#8A5200;border:1px solid rgba(255,149,0,.30)}",
+			".opf-badge-bad{background:rgba(255,59,48,.10);color:#C9251B;border:1px solid rgba(255,59,48,.25)}",
+			".opf-usage,.opf-quota{margin-top:10px}",
+			".opf-usage-title,.opf-quota-title{font-size:12px;font-weight:600;color:#1D1D1F}",
+			".opf-usage-grid{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:4px;font-size:12px}",
+			".opf-stat{display:inline-flex;align-items:baseline;gap:4px}",
+			".opf-stat-label{color:#6B6B72}",
+			".opf-stat-value{font-family:'SF Mono',Monaco,Menlo,Consolas,monospace;font-size:11px;color:#1D1D1F}",
+			".opf-quota-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:12px;color:#1D1D1F}",
+			".opf-quota-label{font-weight:500}",
+			".opf-quota-detail{color:#6B6B72}",
+			".opf-account-note{margin:6px 0 0;font-size:12px;line-height:1.6;color:#6B6B72}"
 		].join("\n");
 
 		function ensureStyles() {
@@ -619,6 +736,205 @@ window.__ModuleLoader__.load({
 			}
 		}
 
+		var ACCOUNT_REASONS = {
+			expired: true,
+			unusable: true,
+			unauthorized: true,
+			forbidden: true,
+			ratelimited: true,
+			network: true,
+			timeout: true,
+			invalid: true,
+			http: true
+		};
+
+		var ACCOUNT_GO_WINDOWS = { rolling: true, weekly: true, monthly: true };
+
+		function finiteNumber(value) {
+			return typeof value === "number" && isFinite(value) ? value : null;
+		}
+
+		function readAccountUsage(payload) {
+			var range = "30d";
+			if (payload === null || typeof payload !== "object") {
+				return { status: "unavailable", range: range, reason: "invalid" };
+			}
+			if (payload.status !== "ok") {
+				var unavailable = { status: "unavailable", range: range };
+				if (typeof payload.reason === "string" && hasOwnKey(ACCOUNT_REASONS, payload.reason)) {
+					unavailable.reason = payload.reason;
+				}
+				var code = finiteNumber(payload.httpStatus);
+				if (code !== null && code > 0) unavailable.httpStatus = Math.floor(code);
+				return unavailable;
+			}
+			var amount = function (value) {
+				var n = finiteNumber(value);
+				return n === null || n < 0 ? 0 : n;
+			};
+			var inputTokens = amount(payload.inputTokens);
+			var outputTokens = amount(payload.outputTokens);
+			var cacheReadTokens = amount(payload.cacheReadTokens);
+			var cacheWriteTokens = amount(payload.cacheWriteTokens);
+			var total = finiteNumber(payload.totalTokens);
+			return {
+				status: "ok",
+				range: range,
+				requests: amount(payload.requests),
+				inputTokens: inputTokens,
+				outputTokens: outputTokens,
+				cacheReadTokens: cacheReadTokens,
+				cacheWriteTokens: cacheWriteTokens,
+				totalTokens: total === null || total < 0 ? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens : total,
+				costUsd: amount(payload.costUsd)
+			};
+		}
+
+		function readAccountQuota(payload) {
+			if (payload === null || typeof payload !== "object") {
+				return { status: "unavailable", meters: [], reason: "invalid" };
+			}
+			var meters = [];
+			if (Array.isArray(payload.meters)) {
+				for (var i = 0; i < payload.meters.length; i++) {
+					var raw = payload.meters[i];
+					if (raw === null || typeof raw !== "object") continue;
+					if (raw.kind === "budget") {
+						var used = finiteNumber(raw.usedUsd);
+						var limit = finiteNumber(raw.limitUsd);
+						var budgetPercent = finiteNumber(raw.percent);
+						if (used === null || limit === null || budgetPercent === null || used < 0 || limit < 0) continue;
+						var budget = { kind: "budget", usedUsd: used, limitUsd: limit, percent: budgetPercent };
+						if (typeof raw.ruleID === "string" && raw.ruleID !== "") budget.ruleID = raw.ruleID;
+						var budgetReset = finiteNumber(raw.resetsAt);
+						if (budgetReset !== null && budgetReset > 0) budget.resetsAt = budgetReset;
+						meters.push(budget);
+					} else if (raw.kind === "go" && typeof raw.window === "string" && hasOwnKey(ACCOUNT_GO_WINDOWS, raw.window)) {
+						var percent = finiteNumber(raw.percent);
+						if (percent === null) continue;
+						var go = { kind: "go", window: raw.window, percent: Math.max(0, Math.min(100, percent)) };
+						if (typeof raw.status === "string" && raw.status !== "") go.status = raw.status;
+						var goReset = finiteNumber(raw.resetsAt);
+						if (goReset !== null && goReset > 0) go.resetsAt = goReset;
+						meters.push(go);
+					}
+				}
+			}
+			if (payload.status === "meters" && meters.length > 0) {
+				return { status: "meters", meters: meters };
+			}
+			if (payload.status === "none") {
+				return { status: "none", meters: [] };
+			}
+			var unavailable = { status: "unavailable", meters: [] };
+			if (typeof payload.reason === "string" && hasOwnKey(ACCOUNT_REASONS, payload.reason)) {
+				unavailable.reason = payload.reason;
+			}
+			var code = finiteNumber(payload.httpStatus);
+			if (code !== null && code > 0) unavailable.httpStatus = Math.floor(code);
+			return unavailable;
+		}
+
+		/**
+		 * Normalize the account usage snapshot. Like readSnapshot, a malformed
+		 * body is a rendered failure state, never an exception; token values are
+		 * not part of the payload and are never read here.
+		 */
+		function readAccounts(payload) {
+			if (payload === null || typeof payload !== "object" || !Array.isArray(payload.accounts)) return null;
+			var accounts = [];
+			for (var i = 0; i < payload.accounts.length; i++) {
+				var raw = payload.accounts[i];
+				if (raw === null || typeof raw !== "object") continue;
+				if (typeof raw.id !== "string" || raw.id === "") continue;
+				var account = {
+					id: raw.id,
+					active: raw.active === true,
+					expired: raw.expired === true,
+					usable: raw.usable === true,
+					usage: readAccountUsage(raw.usage),
+					quota: readAccountQuota(raw.quota)
+				};
+				if (typeof raw.email === "string" && raw.email !== "") account.email = raw.email;
+				if (typeof raw.accountID === "string" && raw.accountID !== "") account.accountID = raw.accountID;
+				var expires = finiteNumber(raw.expires);
+				if (expires !== null && expires > 0) account.expires = expires;
+				accounts.push(account);
+			}
+			var stringOrNull = function (value) {
+				return typeof value === "string" && value !== "" ? value : null;
+			};
+			var fetchedAt = finiteNumber(payload.fetchedAt);
+			return {
+				accounts: accounts,
+				selectedAccountId: typeof payload.selectedAccountId === "string" ? payload.selectedAccountId.trim() : "",
+				activeAccountId: stringOrNull(payload.activeAccountId),
+				effectiveAccountId: stringOrNull(payload.effectiveAccountId),
+				useOpenCodeAccount: payload.useOpenCodeAccount !== false,
+				range: typeof payload.range === "string" && payload.range !== "" ? payload.range : "30d",
+				fetchedAt: fetchedAt === null || fetchedAt < 0 ? 0 : fetchedAt
+			};
+		}
+
+		/** GET the account usage/quota snapshot. Resolves null on any failure. */
+		function loadAccounts() {
+			if (typeof fetch !== "function") return Promise.resolve(null);
+			try {
+				return Promise.resolve(getJSON(ACCOUNTS_URL, { headers: { accept: "application/json" } }))
+					.then(function (response) { return response && response.ok ? response.json() : null; })
+					.then(readAccounts)
+					.catch(function (error) {
+						console.warn(TAG + " account read failed:", error && error.message ? error.message : error);
+						return null;
+					});
+			} catch (error) {
+				console.warn(TAG + " account read threw:", error && error.message ? error.message : error);
+				return Promise.resolve(null);
+			}
+		}
+
+		/** POST a forced usage/quota refresh and resolve with the new snapshot. */
+		function refreshAccountsData() {
+			if (typeof fetch !== "function") return Promise.resolve(null);
+			try {
+				return Promise.resolve(getJSON(ACCOUNTS_URL, { method: "POST", headers: { accept: "application/json" } }))
+					.then(function (response) { return response && response.ok ? response.json() : null; })
+					.then(readAccounts)
+					.catch(function (error) {
+						console.warn(TAG + " account refresh failed:", error && error.message ? error.message : error);
+						return null;
+					});
+			} catch (error) {
+				console.warn(TAG + " account refresh threw:", error && error.message ? error.message : error);
+				return Promise.resolve(null);
+			}
+		}
+
+		function formatCount(value) {
+			var n = finiteNumber(value);
+			if (n === null) return "";
+			return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+		}
+
+		function formatUsd(value) {
+			var n = finiteNumber(value);
+			if (n === null) return "";
+			if (n === 0) return "$0";
+			var fixed = Math.abs(n) >= 0.01 ? n.toFixed(2) : n.toFixed(6);
+			return "$" + fixed.replace(/(\.[0-9]*?)0+$/, "$1").replace(/\.$/, "");
+		}
+
+		function accountIssueText(t, issue) {
+			var parts = [];
+			if (issue && typeof issue.reason === "string" && hasOwnKey(ACCOUNT_REASONS, issue.reason)) {
+				parts.push(t("accounts.issue." + issue.reason));
+			}
+			if (issue && finiteNumber(issue.httpStatus) !== null && issue.httpStatus > 0) {
+				parts.push("HTTP " + String(Math.floor(issue.httpStatus)));
+			}
+			return parts.join(" · ");
+		}
+
 		/**
 		 * Human wording for a probe failure. `code` is the machine half the
 		 * host sends; the card owns the sentence, so a Chinese diagnostic
@@ -760,6 +1076,22 @@ window.__ModuleLoader__.load({
 			var progress = progressState[0];
 			var setProgress = progressState[1];
 
+			/* Local OpenCode account picker + read-only usage/quota snapshot.
+			   undefined = loading, null = the host did not answer, object =
+			   normalised snapshot. Selection itself lives in this plugin's
+			   config row (openCodeAccountId), never in OpenCode's database. */
+			var accountsState = useState(undefined);
+			var accountSnapshot = accountsState[0];
+			var setAccountSnapshot = accountsState[1];
+
+			var accountsBusyState = useState(false);
+			var accountsBusy = accountsBusyState[0];
+			var setAccountsBusy = accountsBusyState[1];
+
+			var accountErrorState = useState("");
+			var accountError = accountErrorState[0];
+			var setAccountError = accountErrorState[1];
+
 			useEffect(function () {
 				if (scope === undefined || scope === null || typeof scope.subscribe !== "function") return undefined;
 				var unsubscribe = scope.subscribe(function () { bumpTick(function (n) { return n + 1; }); });
@@ -778,6 +1110,57 @@ window.__ModuleLoader__.load({
 				});
 				return function () { cancelled = true; pollRef.current.active = false; stopPolling(); };
 			}, []);
+
+			useEffect(function () {
+				var cancelled = false;
+				loadAccounts().then(function (next) {
+					if (!cancelled) setAccountSnapshot(next);
+				});
+				return function () { cancelled = true; };
+			}, []);
+
+			function selectAccount(id) {
+				setAccountError("");
+				if (!scope || typeof scope.set !== "function") {
+					setAccountError(t("accounts.writeFailed"));
+					return;
+				}
+				try {
+					Promise.resolve(scope.set("openCodeAccountId", id)).then(
+						function (accepted) {
+							bumpTick(function (n) { return n + 1; });
+							if (accepted !== true) {
+								setAccountError(t("accounts.writeFailed"));
+								return;
+							}
+							loadAccounts().then(function (next) {
+								if (next !== null) setAccountSnapshot(next);
+							});
+						},
+						function () {
+							bumpTick(function (n) { return n + 1; });
+							setAccountError(t("accounts.writeFailed"));
+						}
+					);
+				} catch (error) {
+					bumpTick(function (n) { return n + 1; });
+					setAccountError(t("accounts.writeFailed"));
+				}
+			}
+
+			function refreshAccounts() {
+				if (accountsBusy) return;
+				setAccountError("");
+				setAccountsBusy(true);
+				refreshAccountsData().then(function (next) {
+					setAccountsBusy(false);
+					if (next === null) {
+						setAccountError(t("accounts.refreshFailed"));
+						return;
+					}
+					setAccountSnapshot(next);
+				});
+			}
 
 			function refresh() {
 				if (busy) return;
@@ -1393,6 +1776,172 @@ window.__ModuleLoader__.load({
 				? E("div", { className: "opf-actions" }, capsule, stamp)
 				: null;
 
+			/* Account picker + per-account usage/quota. Selection is written
+			   through the configForms scope; all display data comes from the
+			   host's sanitized snapshot (never a token). */
+			var selectedAccountId = typeof value.openCodeAccountId === "string"
+				? value.openCodeAccountId.trim()
+				: (accountSnapshot !== null && accountSnapshot !== undefined && typeof accountSnapshot.selectedAccountId === "string"
+					? accountSnapshot.selectedAccountId
+					: "");
+			var stat = function (label, value) {
+				return E("span", { key: label, className: "opf-stat" },
+					E("span", { className: "opf-stat-label" }, label),
+					E("span", { className: "opf-stat-value" }, value));
+			};
+			var displayNameOf = function (account) {
+				return account.email ? account.email : (account.accountID ? account.accountID : account.id);
+			};
+			// Capture the row id per render: the account loop uses `var`, so a
+			// direct closure over `account` would let every radio select the last
+			// account in the list.
+			var chooseAccount = function (id) {
+				return function () { selectAccount(id); };
+			};
+			var accountUsageBlock = function (account) {
+				if (account.usage.status !== "ok") {
+					var usageIssue = accountIssueText(t, account.usage);
+					return E("p", { className: "opf-account-note" },
+						t("accounts.usageUnavailable") + (usageIssue !== "" ? " · " + usageIssue : ""));
+				}
+				return E("div", { className: "opf-usage" },
+					E("span", { className: "opf-usage-title" }, t("accounts.usage")),
+					E("div", { className: "opf-usage-grid" },
+						stat(t("accounts.tokens"), formatCount(account.usage.totalTokens)),
+						stat(t("accounts.input"), formatCount(account.usage.inputTokens)),
+						stat(t("accounts.output"), formatCount(account.usage.outputTokens)),
+						stat(t("accounts.cacheRead"), formatCount(account.usage.cacheReadTokens)),
+						stat(t("accounts.cacheWrite"), formatCount(account.usage.cacheWriteTokens)),
+						stat(t("accounts.requests"), formatCount(account.usage.requests)),
+						stat(t("accounts.cost"), formatUsd(account.usage.costUsd))));
+			};
+			var accountQuotaBlock = function (account) {
+				if (account.quota.status === "meters" && account.quota.meters.length > 0) {
+					var meterRows = account.quota.meters.map(function (meter, index) {
+						var meterPercent = finiteNumber(meter.percent);
+						if (meterPercent === null) meterPercent = 0;
+						var clamped = Math.max(0, Math.min(100, meterPercent));
+						var meterLabel = meter.kind === "budget"
+							? t("accounts.budget") + (typeof meter.ruleID === "string" && meter.ruleID !== "" ? " " + meter.ruleID : "")
+							: t("accounts.window." + meter.window);
+						var detailParts = [];
+						if (meter.kind === "budget") {
+							detailParts.push(formatUsd(meter.usedUsd) + " / " + formatUsd(meter.limitUsd));
+						}
+						if (meter.kind === "go" && meter.status === "rate-limited") {
+							detailParts.push(t("accounts.status.ratelimited"));
+						}
+						var reset = finiteNumber(meter.resetsAt);
+						if (reset !== null && reset > 0) {
+							var resetText = stampOf(reset);
+							if (resetText !== "") detailParts.push(t("accounts.reset") + " " + resetText);
+						}
+						var detail = detailParts.join(" · ");
+						return E("div", { key: "meter-" + index, className: "opf-quota-row" },
+							E("span", { className: "opf-quota-label" }, meterLabel),
+							E("span", { className: "opf-bar" },
+								E("span", { className: "opf-fill", style: { width: clamped + "%" } })),
+							E("span", { className: "opf-stat-value" }, String(Math.round(meterPercent * 10) / 10) + "%"),
+							detail !== "" ? E("span", { className: "opf-quota-detail" }, detail) : null);
+					});
+					return E("div", { className: "opf-quota" },
+						E("div", { className: "opf-quota-title" }, t("accounts.quota")),
+						meterRows);
+				}
+				if (account.quota.status === "none") {
+					return E("p", { className: "opf-account-note" }, t("accounts.quotaNone"));
+				}
+				var quotaIssue = accountIssueText(t, account.quota);
+				return E("p", { className: "opf-account-note" },
+					t("accounts.quotaUnavailable") + (quotaIssue !== "" ? " · " + quotaIssue : ""));
+			};
+
+			var accountsBody;
+			if (accountSnapshot === undefined) {
+				accountsBody = E("p", { className: "opf-note" }, t("accounts.loading"));
+			} else if (accountSnapshot === null) {
+				accountsBody = E("p", { className: "opf-error" }, t("accounts.loadFailed"));
+			} else {
+				var accountRows = [];
+				var selectedExists = selectedAccountId === "";
+				for (var ai = 0; ai < accountSnapshot.accounts.length; ai++) {
+					var account = accountSnapshot.accounts[ai];
+					var isSelected = selectedAccountId === account.id;
+					if (isSelected) selectedExists = true;
+					var badges = [];
+					if (isSelected) badges.push(E("span", { key: "selected", className: "opf-badge opf-badge-choice" }, t("accounts.selected")));
+					if (account.active) badges.push(E("span", { key: "active", className: "opf-badge opf-badge-active" }, t("accounts.active")));
+					if (account.expired) {
+						badges.push(E("span", { key: "expired", className: "opf-badge opf-badge-warn" }, t("accounts.expired")));
+					} else if (!account.usable) {
+						badges.push(E("span", { key: "unusable", className: "opf-badge opf-badge-bad" }, t("accounts.unusable")));
+					}
+					var accountIdLine = account.id + (account.accountID ? " · " + account.accountID : "");
+					accountRows.push(E("div", {
+						key: account.id,
+						className: "opf-account" + (isSelected ? " opf-account-selected" : "")
+					},
+						E("div", { className: "opf-account-head" },
+							E("label", { className: "opf-account-pick" },
+								E("input", {
+									type: "radio",
+									name: "opf-account",
+									checked: isSelected,
+									onChange: chooseAccount(account.id)
+								}),
+								E("span", { className: "opf-account-email" }, displayNameOf(account))),
+							E.apply(null, ["span", { className: "opf-account-badges" }].concat(badges))),
+						E("div", { className: "opf-account-id" }, accountIdLine),
+						accountUsageBlock(account),
+						accountQuotaBlock(account)));
+				}
+				var autoSelected = selectedAccountId === "";
+				var autoRow = E("div", { className: "opf-account" + (autoSelected ? " opf-account-selected" : "") },
+					E("label", { className: "opf-account-pick" },
+						E("input", {
+							type: "radio",
+							name: "opf-account",
+							checked: autoSelected,
+							onChange: function () { selectAccount(""); }
+						}),
+						E("span", { className: "opf-account-email" }, t("accounts.auto"))));
+				var effectiveText = t("accounts.effectiveLabel") + ": ";
+				if (accountSnapshot.effectiveAccountId !== null) {
+					var effectiveAccount = null;
+					for (var ei = 0; ei < accountSnapshot.accounts.length; ei++) {
+						if (accountSnapshot.accounts[ei].id === accountSnapshot.effectiveAccountId) {
+							effectiveAccount = accountSnapshot.accounts[ei];
+							break;
+						}
+					}
+					effectiveText += (effectiveAccount !== null ? displayNameOf(effectiveAccount) : accountSnapshot.effectiveAccountId) + " · " + accountSnapshot.effectiveAccountId;
+				} else {
+					effectiveText += t("accounts.effectiveNone");
+				}
+				if (accountSnapshot.accounts.length === 0) {
+					accountsBody = E("div", null,
+						E("p", { className: "opf-note" }, t("accounts.empty")));
+				} else {
+					accountsBody = E("div", null,
+						E("div", { className: "opf-account-list" }, autoRow, accountRows),
+						selectedExists ? null : E("p", { className: "opf-account-note" }, t("accounts.selectedMissing")),
+						E("p", { className: "opf-account-note" }, effectiveText));
+				}
+			}
+			var accountsSection = E("div", { className: "opf-accounts" },
+				E("div", { className: "opf-accounts-head" },
+					E("div", null,
+						E("div", { className: "opf-subtitle" }, t("accounts.title")),
+						E("p", { className: "opf-subdesc" }, t("accounts.desc"))),
+					E("button", {
+						type: "button",
+						className: "opf-btn",
+						disabled: accountsBusy || accountSnapshot === undefined,
+						onClick: refreshAccounts
+					}, refreshIcon(), E("span", null, accountsBusy ? t("accounts.refreshing") : t("accounts.refresh")))),
+				accountsBody,
+				accountError ? E("p", { className: "opf-error" }, accountError) : null);
+
 			return E("div",
 				{ className: "opf-card" },
 				E("div", { className: "opf-head" },
@@ -1419,6 +1968,7 @@ window.__ModuleLoader__.load({
 					removedNote,
 					refusedNote,
 					listArea,
+					accountsSection,
 					error ? E("p", { className: "opf-error" }, error) : null,
 					probeError ? E("p", { className: "opf-error" }, probeError) : null),
 				E("div", { className: "opf-foot" },

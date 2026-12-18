@@ -116,11 +116,25 @@ const SNAPSHOT = {
   probeInconclusive: false,
 }
 
-async function renderCard({ hidden = [], locale = 'zh', snapshot = SNAPSHOT, routes = null } = {}) {
+async function renderCard({
+  hidden = [],
+  locale = 'zh',
+  snapshot = SNAPSHOT,
+  routes = null,
+  value = null,
+  onSet = null,
+} = {}) {
   hookCells = []
+  const setCalls = []
+  let scopeValue = { hiddenModels: hidden, ...(value ?? {}) }
   const scope = {
-    getSnapshot: () => ({ status: 'ready', value: { hiddenModels: hidden } }),
-    set: async () => true,
+    getSnapshot: () => ({ status: 'ready', value: scopeValue }),
+    set: async (key, next) => {
+      setCalls.push({ key, value: next })
+      if (onSet !== null) return await onSet(key, next)
+      if (key === 'openCodeAccountId') scopeValue = { ...scopeValue, openCodeAccountId: next }
+      return true
+    },
     subscribe: () => () => {},
   }
   const registered = []
@@ -247,11 +261,17 @@ async function renderCard({ hidden = [], locale = 'zh', snapshot = SNAPSHOT, rou
       await new Promise((resolve) => stashTimeout(resolve, 0))
       await new Promise((resolve) => stashTimeout(resolve, 0))
     }
+    const flush = async () => {
+      await new Promise((resolve) => stashTimeout(resolve, 0))
+      await new Promise((resolve) => stashTimeout(resolve, 0))
+    }
     const api = {
       tree,
       rerender,
       fireTimers,
+      flush,
       calls,
+      setCalls,
       findButton: (label) => {
         const current = rerender()
         return [...walk(current)].find(
@@ -1509,6 +1529,410 @@ test('a slow catalogue gate does not end the poll before the requested round sta
       ),
       'the button is released when THAT round ends, not when the stale one did',
     )
+  } finally {
+    mounted.dispose()
+  }
+})
+
+// ── local account picker, usage and quota ───────────────────────────────────
+
+const ACCOUNT_SNAPSHOT = {
+  selectedAccountId: 'acct-one',
+  activeAccountId: 'acct-two',
+  effectiveAccountId: 'acct-one',
+  useOpenCodeAccount: true,
+  range: '30d',
+  fetchedAt: 1760000000000,
+  accounts: [
+    {
+      id: 'acct-one',
+      active: false,
+      email: 'one@example.com',
+      accountID: 'acct_one_user',
+      expires: 1800000000000,
+      expired: false,
+      usable: true,
+      usage: {
+        status: 'ok',
+        range: '30d',
+        requests: 1234,
+        inputTokens: 1200,
+        outputTokens: 800,
+        cacheReadTokens: 2500,
+        cacheWriteTokens: 100,
+        totalTokens: 4600,
+        costUsd: 1.2345,
+      },
+      quota: {
+        status: 'meters',
+        meters: [
+          {
+            kind: 'budget',
+            ruleID: 'ruleA',
+            usedUsd: 2.5,
+            limitUsd: 10,
+            percent: 25,
+            resetsAt: Date.UTC(2026, 11, 31, 12, 0, 0),
+          },
+          {
+            kind: 'go',
+            window: 'weekly',
+            percent: 12.35,
+            status: 'rate-limited',
+            resetsAt: Date.UTC(2026, 11, 20, 0, 0, 0),
+          },
+        ],
+      },
+    },
+    {
+      id: 'acct-two',
+      active: true,
+      email: 'two@example.com',
+      accountID: 'acct_two_user',
+      expires: 1800000000000,
+      expired: false,
+      usable: true,
+      usage: {
+        status: 'ok',
+        range: '30d',
+        requests: 5,
+        inputTokens: 10,
+        outputTokens: 5,
+        cacheReadTokens: 15,
+        cacheWriteTokens: 0,
+        totalTokens: 30,
+        costUsd: 0,
+      },
+      quota: { status: 'none', meters: [] },
+    },
+    {
+      id: 'acct-expired',
+      active: false,
+      email: 'old@example.com',
+      accountID: 'acct_old_user',
+      expires: 1,
+      expired: true,
+      usable: false,
+      usage: { status: 'unavailable', range: '30d', reason: 'expired' },
+      quota: { status: 'unavailable', meters: [], reason: 'expired' },
+    },
+    {
+      id: 'acct-bad',
+      active: false,
+      email: 'bad@example.com',
+      expired: false,
+      usable: false,
+      usage: { status: 'unavailable', range: '30d', reason: 'unauthorized', httpStatus: 401 },
+      quota: { status: 'unavailable', meters: [], reason: 'network', httpStatus: 503 },
+    },
+  ],
+}
+
+function accountRoute(payload) {
+  return ({ url }) => {
+    if (url.endsWith('/api/accounts')) return { ok: true, json: async () => payload }
+    return { ok: true, json: async () => SNAPSHOT }
+  }
+}
+
+function accountCards(mounted) {
+  return [...walk(mounted.rerender())]
+    .filter((n) => String(n.props?.className ?? '').split(' ').includes('opf-account'))
+    .map((node) => {
+      const entries = [...walk(node)]
+      return {
+        classes: String(node.props?.className ?? '').split(' '),
+        radio: entries.find((e) => e.tag === 'input' && e.props?.type === 'radio'),
+        text: entries
+          .filter((e) => e.text)
+          .map((e) => e.text)
+          .join(' '),
+      }
+    })
+}
+
+test('the account section lists local accounts with selection, usage and quota meters', async () => {
+  const mounted = await renderCard({
+    value: { openCodeAccountId: 'acct-one' },
+    routes: accountRoute(ACCOUNT_SNAPSHOT),
+  })
+  try {
+    const { texts, classes } = collect(mounted.rerender())
+    const has = (cls) => classes.includes(cls)
+    assert.ok(has('opf-accounts') && has('opf-account-list'), 'the account section renders')
+    assert.ok(
+      has('opf-account-selected') && has('opf-usage') && has('opf-quota') && has('opf-quota-row'),
+      'selection, usage and quota blocks render',
+    )
+    assert.ok(texts.includes('OpenCode 账号'), 'section title resolves from zh')
+    assert.ok(texts.includes('one@example.com') && texts.includes('two@example.com'))
+    assert.ok(texts.includes('acct-one · acct_one_user'), 'id line names the credential')
+    assert.ok(texts.includes('当前生效: one@example.com · acct-one'), 'effective account line')
+
+    const cards = accountCards(mounted)
+    assert.equal(cards.length, 5, 'auto row plus four local accounts')
+    const auto = cards.find((c) => c.text.includes('跟随 OpenCode 激活账号'))
+    const one = cards.find((c) => c.text.includes('one@example.com'))
+    const two = cards.find((c) => c.text.includes('two@example.com'))
+    const expired = cards.find((c) => c.text.includes('old@example.com'))
+    const bad = cards.find((c) => c.text.includes('bad@example.com'))
+    assert.ok(auto && one && two && expired && bad, 'every account row renders')
+    assert.equal(cards.filter((c) => c.classes.includes('opf-account-selected')).length, 1)
+    assert.equal(auto.radio.props.checked, false)
+    assert.equal(one.radio.props.checked, true, 'the configured selection is checked')
+    assert.equal(two.radio.props.checked, false)
+    assert.ok(one.text.includes('已选') && two.text.includes('激活'), 'selection and active badges')
+    assert.ok(!one.text.includes('激活'), 'only the OpenCode-active row wears the active badge')
+    assert.ok(expired.text.includes('已过期'), 'expired credentials are labelled')
+    assert.ok(bad.text.includes('不可用'), 'unusable credentials are labelled')
+
+    for (const stat of ['4,600', '1,200', '800', '2,500', '100', '1,234', '$1.23', '$0']) {
+      assert.ok(texts.includes(stat), `usage stat ${stat} renders`)
+    }
+    assert.ok(texts.includes('近 30 天用量') && texts.includes('总令牌') && texts.includes('费用'))
+    assert.ok(texts.includes('预算 ruleA') && texts.includes('25%'), 'budget meter label and percent')
+    assert.ok(texts.some((t) => t.includes('$2.5 / $10')), 'budget spent/limit detail')
+    assert.ok(texts.includes('每周') && texts.includes('12.4%'), 'Go meter label and percent')
+    assert.ok(texts.some((t) => t.includes('已限流')), 'rate-limited Go status')
+    assert.ok(
+      texts.some((t) => t.includes('重置')),
+      'reset timestamps render for meters that carry them',
+    )
+    assert.ok(texts.includes('免费层：上游未提供额度接口数据。'), 'free-tier quota reports no API data')
+    assert.ok(
+      texts.includes('用量数据不可用 · 未授权 · HTTP 401'),
+      'unavailable usage names the sanitized reason',
+    )
+    assert.ok(
+      texts.includes('额度数据不可用 · 网络错误 · HTTP 503'),
+      'unavailable quota names the sanitized reason',
+    )
+    assert.ok(mounted.findButton('刷新用量'), 'the usage refresh control renders')
+    assert.ok(
+      !texts.some((t) => t.includes('st_') || t.includes('rt_')),
+      'no credential material is rendered',
+    )
+  } finally {
+    mounted.dispose()
+  }
+})
+
+test('account selection writes openCodeAccountId through configForms; auto writes an empty id', async () => {
+  const snapshot = { ...ACCOUNT_SNAPSHOT, selectedAccountId: '', effectiveAccountId: 'acct-two' }
+  const mounted = await renderCard({ value: {}, routes: accountRoute(snapshot) })
+  try {
+    let cards = accountCards(mounted)
+    let auto = cards.find((c) => c.text.includes('跟随 OpenCode 激活账号'))
+    let one = cards.find((c) => c.text.includes('one@example.com'))
+    assert.equal(auto.radio.props.checked, true, 'empty selection follows the active account')
+    assert.equal(one.radio.props.checked, false)
+
+    one.radio.props.onChange()
+    await mounted.flush()
+    await mounted.flush()
+    assert.deepEqual(mounted.setCalls, [{ key: 'openCodeAccountId', value: 'acct-one' }])
+    cards = accountCards(mounted)
+    auto = cards.find((c) => c.text.includes('跟随 OpenCode 激活账号'))
+    one = cards.find((c) => c.text.includes('one@example.com'))
+    assert.equal(one.radio.props.checked, true, 'the chosen account becomes selected')
+    assert.equal(auto.radio.props.checked, false)
+
+    auto.radio.props.onChange()
+    await mounted.flush()
+    await mounted.flush()
+    assert.deepEqual(mounted.setCalls.at(-1), { key: 'openCodeAccountId', value: '' })
+    cards = accountCards(mounted)
+    auto = cards.find((c) => c.text.includes('跟随 OpenCode 激活账号'))
+    assert.equal(auto.radio.props.checked, true, 'auto restores the empty selection')
+  } finally {
+    mounted.dispose()
+  }
+})
+
+test('a refused or rejected account selection write reports an error and keeps the selection', async () => {
+  const handlers = [
+    async () => false,
+    async () => {
+      throw new Error('write rejected')
+    },
+  ]
+  for (const onSet of handlers) {
+    const mounted = await renderCard({
+      value: { openCodeAccountId: 'acct-one' },
+      routes: accountRoute(ACCOUNT_SNAPSHOT),
+      onSet,
+    })
+    try {
+      const one = accountCards(mounted).find((c) => c.text.includes('one@example.com'))
+      one.radio.props.onChange()
+      await mounted.flush()
+      await mounted.flush()
+      const { texts } = collect(mounted.rerender())
+      assert.ok(texts.includes('切换账号失败'), 'the write failure is reported')
+      assert.ok(texts.includes('当前生效: one@example.com · acct-one'), 'effective account is unchanged')
+      const oneAfter = accountCards(mounted).find((c) => c.text.includes('one@example.com'))
+      assert.equal(oneAfter.radio.props.checked, true, 'the previous selection stays checked')
+    } finally {
+      mounted.dispose()
+    }
+  }
+})
+
+test('refreshing usage POSTs to the accounts route and adopts new data or keeps the old snapshot on failure', async () => {
+  let phase = 'ok'
+  let posts = 0
+  const refreshed = {
+    ...ACCOUNT_SNAPSHOT,
+    accounts: ACCOUNT_SNAPSHOT.accounts.map((account) =>
+      account.id === 'acct-one'
+        ? {
+            ...account,
+            usage: {
+              ...account.usage,
+              totalTokens: 9876,
+              requests: 4321,
+              costUsd: 9.8765,
+            },
+          }
+        : account,
+    ),
+  }
+  const routes = ({ url, method }) => {
+    if (url.endsWith('/api/accounts')) {
+      if (method === 'POST') {
+        posts += 1
+        if (phase === 'fail') return { ok: false, status: 503, json: async () => null }
+        return { ok: true, json: async () => refreshed }
+      }
+      return { ok: true, json: async () => ACCOUNT_SNAPSHOT }
+    }
+    return { ok: true, json: async () => SNAPSHOT }
+  }
+  const mounted = await renderCard({
+    value: { openCodeAccountId: 'acct-one' },
+    routes,
+  })
+  try {
+    let view = collect(mounted.rerender())
+    assert.ok(view.texts.includes('4,600') && view.texts.includes('1,234'))
+    assert.ok(!view.texts.includes('9,876'))
+
+    mounted.findButton('刷新用量').props.onClick()
+    await mounted.flush()
+    view = collect(mounted.rerender())
+    assert.equal(posts, 1)
+    assert.ok(
+      mounted.calls.some((c) => c.url.endsWith('/api/accounts') && c.method === 'POST'),
+      'refresh posts to the same accounts route',
+    )
+    assert.ok(view.texts.includes('9,876') && view.texts.includes('4,321') && view.texts.includes('$9.88'))
+    assert.ok(!view.texts.includes('4,600'), 'the older totals are replaced')
+
+    phase = 'fail'
+    mounted.findButton('刷新用量').props.onClick()
+    await mounted.flush()
+    view = collect(mounted.rerender())
+    assert.equal(posts, 2)
+    assert.ok(view.texts.includes('9,876'), 'a failed refresh keeps the previous snapshot')
+    assert.ok(view.texts.includes('刷新账号用量失败，保留上次结果。'))
+  } finally {
+    mounted.dispose()
+  }
+})
+
+test('a missing configured account shows the anonymous fallback note', async () => {
+  const snapshot = { ...ACCOUNT_SNAPSHOT, selectedAccountId: '', effectiveAccountId: null }
+  const mounted = await renderCard({
+    value: { openCodeAccountId: 'acct-missing' },
+    routes: accountRoute(snapshot),
+  })
+  try {
+    const { texts } = collect(mounted.rerender())
+    assert.ok(
+      texts.includes('所选账号不在本地数据库中，已回退为匿名（public）。'),
+      'a stale configured selection is called out',
+    )
+    assert.ok(
+      texts.includes('当前生效: 未使用本地账号（使用 key 或匿名 public）'),
+      'no local account is reported as effective',
+    )
+    const cards = accountCards(mounted)
+    assert.equal(
+      cards.filter((c) => c.radio.props.checked).length,
+      0,
+      'a missing id selects neither an account nor auto',
+    )
+  } finally {
+    mounted.dispose()
+  }
+})
+
+test('account loading, failure, empty and malformed states degrade without taking the card down', async () => {
+  const loading = await renderCard({
+    routes: ({ url }) => {
+      if (url.endsWith('/api/accounts')) return new Promise(() => {})
+      return { ok: true, json: async () => SNAPSHOT }
+    },
+  })
+  try {
+    const { texts } = collect(loading.rerender())
+    assert.ok(texts.includes('正在读取本地账号与用量…'))
+    assert.ok(texts.includes('space-bunny-free'), 'models still render while accounts load')
+    assert.equal(loading.findButton('刷新用量').props.disabled, true, 'refresh waits for the first load')
+  } finally {
+    loading.dispose()
+  }
+
+  for (const route of [
+    () => ({ ok: false, status: 503, json: async () => null }),
+    () => ({ ok: true, json: async () => ({ accounts: 'not-an-array' }) }),
+  ]) {
+    const failed = await renderCard({
+      routes: ({ url }) => (url.endsWith('/api/accounts') ? route() : { ok: true, json: async () => SNAPSHOT }),
+    })
+    try {
+      const { texts } = collect(failed.rerender())
+      assert.ok(texts.includes('读取账号信息失败，宿主暂时没有回应。'))
+      assert.ok(texts.includes('space-bunny-free'), 'the model list is unaffected')
+    } finally {
+      failed.dispose()
+    }
+  }
+
+  const empty = await renderCard({
+    routes: accountRoute({
+      selectedAccountId: '',
+      activeAccountId: null,
+      effectiveAccountId: null,
+      useOpenCodeAccount: true,
+      range: '30d',
+      fetchedAt: 1,
+      accounts: [],
+    }),
+  })
+  try {
+    const { texts } = collect(empty.rerender())
+    assert.ok(texts.includes('本地 OpenCode 数据库中没有 OAuth 账号。'))
+    assert.ok(texts.includes('space-bunny-free'))
+  } finally {
+    empty.dispose()
+  }
+})
+
+test('account labels follow the English locale', async () => {
+  const mounted = await renderCard({
+    locale: 'en',
+    value: { openCodeAccountId: 'acct-one' },
+    routes: accountRoute(ACCOUNT_SNAPSHOT),
+  })
+  try {
+    const { texts } = collect(mounted.rerender())
+    assert.ok(texts.includes('OpenCode account'))
+    assert.ok(texts.includes('Total tokens'))
+    assert.ok(texts.includes('Free tier: the upstream exposes no quota API data.'))
+    assert.ok(texts.includes('In use: one@example.com · acct-one'))
+    assert.ok(!texts.includes('OpenCode 账号'), 'no Chinese account copy leaks into en')
+    assert.ok(!texts.includes('总令牌'))
   } finally {
     mounted.dispose()
   }

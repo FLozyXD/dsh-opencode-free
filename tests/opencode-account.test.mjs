@@ -11,9 +11,11 @@ import {
   OPENCODE_ACCOUNT_TOKEN_PREFIX,
   clearOpenCodeAccountCache,
   isOpenCodeAccountToken,
+  listOpenCodeAccounts,
   openCodeAccountAccessToken,
   openCodeDatabasePath,
   readOpenCodeAccount,
+  readOpenCodeAccountRecords,
 } from '../src/opencode-account.ts'
 import {
   PROVIDER_ID,
@@ -494,4 +496,234 @@ test('apply profile carries the complete image-budget fields DSH expects for att
   const budget = resolveImageRequestBudget({ inputLimits: {} }, profile)
   assert.equal(budget.maxPixels, 2048 * 2048)
   assert.equal(budget.maxImageBytes, 786432)
+})
+
+function metadataFor(suffix) {
+  return {
+    metadata: {
+      server: 'https://opencode.ai/console',
+      accountID: `acct_${suffix}`,
+      email: `${suffix}@example.com`,
+      orgID: `org_${suffix}`,
+    },
+  }
+}
+
+test('account records and sanitized listing expose every local account in stable order', async (t) => {
+  savedEnv(t, ['OPENCODE_DB_PATH'])
+  const dir = await tempDir(t, 'opf-account-list-')
+  const dbPath = join(dir, 'opencode.db')
+  const activeExpires = Date.now() + 3_600_000
+  const expiredExpires = Date.now() - 5_000
+  createCredentialDb(dbPath, [
+    { active: 0, time_updated: 10, value: oauthValue('st_old_inactive', { expires: activeExpires, extra: metadataFor('old') }) },
+    { active: 0, time_updated: 50, value: oauthValue('st_expired_inactive', { expires: expiredExpires, extra: metadataFor('expired') }) },
+    { active: 1, time_updated: 20, value: oauthValue('st_active_older', { expires: activeExpires, extra: metadataFor('active_older') }) },
+    { active: 1, time_updated: 30, value: oauthValue('st_active_newer', { expires: activeExpires, extra: metadataFor('active_newer') }) },
+  ])
+  process.env.OPENCODE_DB_PATH = dbPath
+  clearOpenCodeAccountCache()
+
+  const records = readOpenCodeAccountRecords()
+  assert.deepEqual(records.map((record) => record.id), ['4', '3', '2', '1'])
+  assert.deepEqual(
+    records.map((record) => [record.id, record.active, record.email, record.accountID]),
+    [
+      ['4', true, 'active_newer@example.com', 'acct_active_newer'],
+      ['3', true, 'active_older@example.com', 'acct_active_older'],
+      ['2', false, 'expired@example.com', 'acct_expired'],
+      ['1', false, 'old@example.com', 'acct_old'],
+    ],
+  )
+  assert.equal(records[0].access, 'st_active_newer')
+  assert.equal(records[0].refresh, 'rt_fixture_refresh')
+  assert.equal(records[0].orgID, 'org_active_newer')
+  assert.equal(readOpenCodeAccount().access, 'st_active_newer')
+
+  const info = listOpenCodeAccounts()
+  assert.deepEqual(info.map((row) => row.id), ['4', '3', '2', '1'])
+  assert.deepEqual(info[0], {
+    id: '4',
+    active: true,
+    email: 'active_newer@example.com',
+    accountID: 'acct_active_newer',
+    expires: activeExpires,
+    expired: false,
+    usable: true,
+  })
+  assert.equal(info[1].usable, true)
+  assert.equal(info[2].expired, true)
+  assert.equal(info[2].usable, false)
+  for (const row of info) {
+    assert.equal('access' in row, false)
+    assert.equal('refresh' in row, false)
+    assert.ok(!JSON.stringify(row).includes('st_'))
+  }
+
+  assert.equal(openCodeAccountAccessToken(), 'st_active_newer')
+  assert.equal(openCodeAccountAccessToken('   '), 'st_active_newer')
+  assert.equal(openCodeAccountAccessToken('1'), 'st_old_inactive')
+  assert.equal(openCodeAccountAccessToken('2'), undefined, 'expired explicit selection is unusable')
+  assert.equal(openCodeAccountAccessToken('missing'), undefined, 'missing explicit selection never falls back')
+  clearOpenCodeAccountCache()
+})
+
+test('openCodeAccountId selects a local account live and falls back to public when unusable', async (t) => {
+  savedEnv(t, ['OPENCODE_DB_PATH', ZEN_API_KEY_ENV])
+  delete process.env[ZEN_API_KEY_ENV]
+  const dir = await tempDir(t, 'opf-account-select-')
+  const dbPath = join(dir, 'opencode.db')
+  createCredentialDb(dbPath, [
+    { active: 0, time_updated: 3, value: oauthValue('st_account_one', { extra: metadataFor('one') }) },
+    { active: 1, time_updated: 2, value: oauthValue('st_account_two', { extra: metadataFor('two') }) },
+    { active: 0, time_updated: 1, value: oauthValue('st_account_expired', { expires: Date.now() - 1000 }) },
+  ])
+
+  let selected = '1'
+  const mounted = await mount(t, { dbPath, config: { openCodeAccountId: { get: () => selected } } })
+  const resolve = () => mounted.adapter.config.resolveApiKey(PROVIDER_ID, mounted.profile)
+  assert.equal(await resolve(), 'st_account_one')
+  selected = '2'
+  assert.equal(await resolve(), 'st_account_two')
+  selected = 'missing'
+  assert.equal(await resolve(), 'public')
+  selected = '3'
+  assert.equal(await resolve(), 'public')
+  selected = ''
+  assert.equal(await resolve(), 'st_account_two')
+  selected = '   '
+  assert.equal(await resolve(), 'st_account_two')
+  selected = '1'
+  process.env[ZEN_API_KEY_ENV] = 'env_fixture_key'
+  assert.equal(await resolve(), 'env_fixture_key')
+  delete process.env[ZEN_API_KEY_ENV]
+
+  const keyed = await mount(t, { dbPath, config: { apiKey: 'config_fixture_key', openCodeAccountId: '1' } })
+  assert.equal(await keyed.adapter.config.resolveApiKey(PROVIDER_ID, keyed.profile), 'config_fixture_key')
+})
+
+test('Config parses openCodeAccountId with an empty default', () => {
+  assert.equal(Config({}).openCodeAccountId.get(), '')
+  assert.equal(Config({ openCodeAccountId: 'cred_1' }).openCodeAccountId.get(), 'cred_1')
+})
+
+function plainResponse(status, text) {
+  return { ok: status >= 200 && status < 300, status, text: async () => text }
+}
+
+function callRoute(
+  host,
+  path,
+  method = 'GET',
+  headers = { host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080' },
+) {
+  const handler = host.routes.get(path)
+  assert.ok(typeof handler === 'function', `route ${path} must be registered`)
+  return new Promise((resolve, reject) => {
+    const res = {
+      status: 0,
+      writeHead(code) {
+        this.status = code
+      },
+      end(body) {
+        try {
+          resolve({ status: this.status, body: JSON.parse(body) })
+        } catch (error) {
+          reject(error)
+        }
+      },
+    }
+    handler({ method, headers }, res)
+  })
+}
+
+test('account snapshot route is fenced, refreshed on POST, returns no tokens, and cleans up', async (t) => {
+  savedEnv(t, ['OPENCODE_DB_PATH', ZEN_API_KEY_ENV])
+  delete process.env[ZEN_API_KEY_ENV]
+  const dir = await tempDir(t, 'opf-account-route-')
+  const dbPath = join(dir, 'opencode.db')
+  createCredentialDb(dbPath, [
+    { active: 0, time_updated: 1, value: oauthValue('st_account_one', { extra: metadataFor('one') }) },
+    { active: 1, time_updated: 2, value: oauthValue('st_account_two', { extra: metadataFor('two') }) },
+  ])
+  let selected = '1'
+  const mounted = await mount(t, { dbPath, config: { openCodeAccountId: { get: () => selected } } })
+  const urls = []
+  const auth = []
+  const usageCsv =
+    'day,user_type,user_id,user_name,provider,model,requests,input_tokens,output_tokens,' +
+    'cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,cost_micro_cents,cost_usd\r\n' +
+    '2026-12-18,user,id,Name,opencode,model,4,100,50,10,1,2,0,0.0025\r\n'
+  globalThis.fetch = async (url, init = {}) => {
+    const target = String(url)
+    urls.push(target)
+    if (init.headers?.authorization) auth.push({ url: target, authorization: init.headers.authorization })
+    if (target.includes('/usage/export')) return plainResponse(200, usageCsv)
+    if (target.endsWith('/current-budgets')) return plainResponse(200, '[]')
+    if (target.endsWith('/zen/go/v1/usage')) return plainResponse(403, '{}')
+    return plainResponse(500, '')
+  }
+
+  const path = '/dsh-opencode-free/api/accounts'
+  const first = await callRoute(mounted.host, path, 'GET')
+  assert.equal(first.status, 200)
+  assert.equal(first.body.selectedAccountId, '1')
+  assert.equal(first.body.effectiveAccountId, '1')
+  assert.equal(first.body.activeAccountId, '2')
+  assert.equal(first.body.range, '30d')
+  assert.equal(first.body.accounts.length, 2)
+  const row = first.body.accounts.find((account) => account.id === '1')
+  assert.equal(row.email, 'one@example.com')
+  assert.equal(row.active, false)
+  assert.equal(row.usable, true)
+  assert.equal(row.expired, false)
+  assert.equal(row.usage.status, 'ok')
+  assert.equal(row.usage.requests, 4)
+  assert.equal(row.usage.totalTokens, 163)
+  assert.equal(row.usage.costUsd, 0.0025)
+  assert.deepEqual(row.quota, { status: 'none', meters: [] })
+  assert.equal(urls.length, 6, 'both local accounts are fetched')
+  const usageAuth = () => auth.filter((call) => call.url.includes('/usage/export')).map((call) => call.authorization)
+  assert.deepEqual(usageAuth().slice().sort(), ['Bearer st_account_one', 'Bearer st_account_two'])
+  assert.ok(!JSON.stringify(first.body).includes('st_account'))
+  assert.ok(!JSON.stringify(first.body).includes('rt_fixture'))
+
+  selected = '2'
+  const second = await callRoute(mounted.host, path, 'GET')
+  assert.equal(second.status, 200)
+  assert.equal(second.body.selectedAccountId, '2')
+  assert.equal(second.body.effectiveAccountId, '2')
+  assert.equal(urls.length, 6, 'within TTL the snapshot is served from cache')
+
+  const posted = await callRoute(mounted.host, path, 'POST')
+  assert.equal(posted.status, 200)
+  assert.equal(urls.length, 12, 'POST forces a refresh')
+  assert.deepEqual(usageAuth().slice().sort(), [
+    'Bearer st_account_one',
+    'Bearer st_account_one',
+    'Bearer st_account_two',
+    'Bearer st_account_two',
+  ])
+
+  const cross = await callRoute(mounted.host, path, 'POST', {
+    host: '127.0.0.1:3080',
+    origin: 'http://evil.example',
+  })
+  assert.equal(cross.status, 403)
+  assert.equal(cross.body.reason, 'cross-origin')
+  assert.equal(urls.length, 12)
+
+  const rebound = await callRoute(mounted.host, path, 'POST', {
+    host: 'evil.example:3080',
+    origin: 'http://evil.example:3080',
+  })
+  assert.equal(rebound.status, 403)
+  assert.equal(rebound.body.reason, 'cross-origin')
+
+  const rejected = await callRoute(mounted.host, path, 'PUT')
+  assert.equal(rejected.status, 405)
+
+  assert.equal(mounted.host.routes.has(path), true)
+  mounted.host.dispose()
+  assert.equal(mounted.host.routes.has(path), false)
 })

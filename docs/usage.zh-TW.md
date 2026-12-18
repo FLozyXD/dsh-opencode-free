@@ -60,12 +60,13 @@ DSH 執行期間不要手動編輯快取欄位。
 
 1. 插件 `config.apiKey`。
 2. DSH 行程環境中的 `OPENCODE_API_KEY`。
-3. 本機作用中的 OpenCode 帳號（唯讀），於 `useOpenCodeAccount` 啟用時（預設）。
+3. 本機選取的 OpenCode 帳號（唯讀）；`openCodeAccountId` 留空時跟隨作用中帳號；於 `useOpenCodeAccount` 啟用時（預設）。
 4. 匿名 `public`。
 
 在插件設定加上 `useOpenCodeAccount: false` 可略過第 3 步。帳號備援只讀取 OpenCode
-本機 `opencode.db` 中有效的 `opencode` OAuth 憑證，且僅在未過期時使用；插件不會寫入
-該資料庫或權杖。缺少、過期或無法讀取時退回匿名 `public`。OpenCode 登入或切換帳號後
+本機 `opencode.db` 中的 `opencode` OAuth 憑證，且僅在未過期時使用；插件不會寫入
+該資料庫或權杖。缺少、過期或無法讀取時退回匿名 `public`；明確選取的帳號不會退回
+另一個本機帳號。OpenCode 登入、權杖更新或帳號切換（`openCodeAccountId` 留空時）
 會自動生效，不需修改憑證或重啟 DSH。
 
 在目標 profile 的 `cordis.patch.yml` 設定 `apiKey`，Desktop 尤其適合此方式：
@@ -86,6 +87,29 @@ DSH 執行期間不要手動編輯快取欄位。
 妥善保管 key 與設定檔。除錯記錄（`DSH_OPENCODE_FREE_DEBUG=1`）只標示憑證種類、不含
 內容，上游拒絕只記錄狀態、標記與錯誤代碼；其中仍有請求與 session 識別碼，請不要公開。
 
+## 帳號選取、用量與額度
+
+當 `webServer` 可用時（`web` 與 Desktop profile），插件詳情頁會列出 `opencode.db`
+中所有本機 OpenCode OAuth 帳號（唯讀）。名稱與識別碼取自憑證中介資料；權杖絕不會
+送往瀏覽器。選取帳號會把憑證識別碼存進插件的 `openCodeAccountId` 設定，只改變本插件
+使用的本機憑證，**不會**在 OpenCode 應用內切換帳號，也不會寫入 `opencode.db`。
+**自動**（空值）跟隨 OpenCode 的作用中帳號。若選取的資料列消失或權杖過期，插件
+會退回匿名 `public`（或已設定的 API key），不會默默改用另一個帳號。
+
+同一區塊也顯示各帳號的活動與額度：
+
+- **用量**取自 OpenCode Console 用量匯出 API 的最近 30 天
+  （`/console/api/v2/usage/export?range=30d`）：請求數、輸入、輸出、快取讀寫與總
+  token 數及費用，由插件加總。
+- **額度**計量只在 Console 上游回報該帳號的預算政策或 Go 用量計量
+  （rolling、weekly、monthly 百分比與重置時間）時顯示。免費層沒有公開每日免費訊息
+  額度 API，因此免費帳號會顯示「上游未提供額度介面資料」，不會編造上限。
+- 主機快取結果 5 分鐘；按**重新整理用量**會要求重新抓取。讀取用量會以該帳號的
+  本機權杖對 `opencode.ai` 發出對外請求；已過期憑證會略過。Console API 失敗時顯示
+  白名單化的原因與 HTTP 狀態（未授權、禁止、受限流、網路、逾時、格式無效、過期、
+  無法使用），絕不顯示權杖或上游原始內容。用量面板不消耗推理額度。
+
+帳號選取、用量與額度值只屬於插件設定與快取；面板或記錄不會寫入任何憑證。
 
 ### 匿名請求的形態
 

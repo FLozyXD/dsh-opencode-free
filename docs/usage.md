@@ -73,16 +73,19 @@ The plugin resolves credentials in this order:
 
 1. Plugin `config.apiKey`.
 2. `OPENCODE_API_KEY` in the DSH process environment.
-3. The active local OpenCode account (read-only), when `useOpenCodeAccount` is
-   enabled (the default).
+3. The selected local OpenCode account (read-only), or the active account when
+   the plugin's `openCodeAccountId` is empty (auto), when `useOpenCodeAccount`
+   is enabled (the default).
 4. Anonymous `public`.
 
 Set `useOpenCodeAccount: false` in the plugin config to skip step 3. The account
-fallback reads the active `opencode` OAuth credential from OpenCode's local
-`opencode.db` and only uses it while it is unexpired; the plugin never writes
-that database or its tokens. Missing, expired, or unreadable credentials fall
-back to anonymous `public`. Signs-in and account switches in OpenCode are picked
-up automatically without editing credentials or restarting DSH.
+fallback reads the `opencode` OAuth credentials from OpenCode's local
+`opencode.db` read-only and only uses a credential while it is unexpired; the
+plugin never writes that database or its tokens. Missing, expired, or
+unreadable credentials fall back to anonymous `public`; an explicitly selected
+account never falls back to a different local account. Signs-in, token renewals
+and automatic (empty `openCodeAccountId`) account switches in OpenCode are
+picked up automatically without editing credentials or restarting DSH.
 
 Set `apiKey` in the target profile's `cordis.patch.yml`, particularly for Desktop:
 
@@ -104,6 +107,38 @@ Keep the key and configuration private. Debug logs (`DSH_OPENCODE_FREE_DEBUG=1`)
 name the credential kind, never its content, and report upstream refusals by
 status, marker and error code only; they still carry request and session
 identifiers, so do not publish them.
+
+## Account picker, usage, and quota
+
+With `webServer` available (the `web` and Desktop profiles), the plugin detail
+page lists every local OpenCode OAuth account it finds in `opencode.db`
+(read-only). Labels and IDs come from the credential metadata; tokens are never
+sent to the browser. Choosing an account stores its credential ID in the
+plugin's `openCodeAccountId` setting and changes only which local credential
+this plugin uses. It does **not** switch accounts inside the OpenCode app and
+does not write `opencode.db`. **Auto** (the empty value) follows OpenCode's
+active account. If the selected row disappears or its token expires, the plugin
+uses anonymous `public` (or a configured API key) instead of silently choosing
+another account.
+
+The same section shows per-account activity and quota:
+
+- **Usage** is the last 30 days from OpenCode Console's usage export API
+  (`/console/api/v2/usage/export?range=30d`): requests, input, output, cache
+  read/write and total tokens, and cost. Totals are aggregated by the plugin.
+- **Quota** meters appear only when the upstream Console reports a budget policy
+  or a Go usage meter for that account (rolling, weekly, monthly percent and
+  reset time). The free tier does not expose a daily free-message quota API, so
+  free accounts show a "no quota data" note rather than an invented limit.
+- The host caches results for 5 minutes and the **Refresh usage** button asks it
+  to fetch again. Reading usage makes outbound requests to `opencode.ai` with
+  that account's local token; expired credentials are skipped. Console API
+  failures show an allowlisted reason and HTTP status (unauthorized, forbidden,
+  rate-limited, network, timeout, invalid, expired, unusable), never a token or
+  raw upstream body. The usage panel does not consume inference quota.
+
+Account selection, usage values and quota values are plugin configuration and
+cache only; no credentials are written to the panel or logs.
 
 ### Anonymous request shape
 

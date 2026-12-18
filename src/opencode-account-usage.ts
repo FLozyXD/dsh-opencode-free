@@ -1,0 +1,596 @@
+/**
+ * Read-only usage/quota snapshots for the OpenCode OAuth accounts stored in
+ * OpenCode's local database.
+ *
+ * Tokens are used only as request credentials to OpenCode's own endpoints and
+ * never leave this module: neither cache entries nor returned snapshots carry
+ * access/refresh values. Network failures are reduced to an allowlisted reason
+ * code; upstream bodies/errors are never echoed or logged.
+ */
+import {
+  isOpenCodeAccountExpired,
+  isOpenCodeAccountUsable,
+  readOpenCodeAccountRecords,
+} from "./opencode-account.js";
+import type { OpenCodeAccountRecord } from "./opencode-account.js";
+
+export const OPENCODE_USAGE_RANGE = "30d" as const;
+export type OpenCodeUsageRange = typeof OPENCODE_USAGE_RANGE;
+
+export type OpenCodeAccountIssueReason =
+  | "expired"
+  | "unusable"
+  | "unauthorized"
+  | "forbidden"
+  | "ratelimited"
+  | "network"
+  | "timeout"
+  | "invalid"
+  | "http";
+
+export interface OpenCodeAccountUsage {
+  readonly status: "ok" | "unavailable";
+  readonly range: OpenCodeUsageRange;
+  readonly reason?: OpenCodeAccountIssueReason;
+  readonly httpStatus?: number;
+  readonly requests?: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly totalTokens?: number;
+  readonly costUsd?: number;
+}
+
+export interface OpenCodeBudgetMeter {
+  readonly kind: "budget";
+  readonly ruleID?: string;
+  readonly usedUsd: number;
+  readonly limitUsd: number;
+  readonly percent: number;
+  readonly resetsAt?: number;
+}
+
+export interface OpenCodeGoMeter {
+  readonly kind: "go";
+  readonly window: "rolling" | "weekly" | "monthly";
+  readonly percent: number;
+  readonly status?: string;
+  readonly resetsAt?: number;
+}
+
+export type OpenCodeQuotaMeter = OpenCodeBudgetMeter | OpenCodeGoMeter;
+
+export interface OpenCodeAccountQuota {
+  readonly status: "meters" | "none" | "unavailable";
+  readonly meters: readonly OpenCodeQuotaMeter[];
+  readonly reason?: OpenCodeAccountIssueReason;
+  readonly httpStatus?: number;
+}
+
+export interface OpenCodeAccountUsageInfo {
+  readonly id: string;
+  readonly active: boolean;
+  readonly email?: string;
+  readonly accountID?: string;
+  readonly expires?: number;
+  readonly expired: boolean;
+  readonly usable: boolean;
+  readonly usage: OpenCodeAccountUsage;
+  readonly quota: OpenCodeAccountQuota;
+}
+
+export interface OpenCodeAccountSnapshot {
+  readonly accounts: readonly OpenCodeAccountUsageInfo[];
+  readonly selectedAccountId: string;
+  readonly activeAccountId: string | null;
+  readonly effectiveAccountId: string | null;
+  readonly useOpenCodeAccount: boolean;
+  readonly range: OpenCodeUsageRange;
+  readonly fetchedAt: number;
+}
+
+export interface OpenCodeSnapshotOptions {
+  readonly force?: boolean;
+  readonly selectedAccountId?: string;
+  readonly useOpenCodeAccount?: boolean;
+  readonly apiKeyActive?: boolean;
+}
+
+interface FetchResponseLike {
+  readonly status: number;
+  readonly ok: boolean;
+  text(): Promise<string>;
+}
+
+type UsageFetch = (
+  url: string,
+  init: { readonly headers: Record<string, string>; readonly signal?: AbortSignal },
+) => Promise<FetchResponseLike>;
+
+export interface OpenCodeAccountUsageDeps {
+  readonly fetchImpl?: UsageFetch;
+  readonly now?: () => number;
+  readonly ttlMs?: number;
+  readonly timeoutMs?: number;
+  readonly readAccounts?: (options?: { readonly force?: boolean }) => readonly OpenCodeAccountRecord[];
+}
+
+type CallResult =
+  | { readonly ok: true; readonly status: number; readonly text: string }
+  | { readonly ok: false; readonly reason: OpenCodeAccountIssueReason; readonly httpStatus?: number };
+
+interface Dataset {
+  readonly usage: OpenCodeAccountUsage;
+  readonly quota: OpenCodeAccountQuota;
+}
+
+interface CacheEntry {
+  readonly at: number;
+  readonly dataset: Dataset;
+}
+
+type SourceResult =
+  | { readonly kind: "none" }
+  | { readonly kind: "ok"; readonly meters: readonly OpenCodeQuotaMeter[] }
+  | { readonly kind: "fail"; readonly reason: OpenCodeAccountIssueReason; readonly httpStatus?: number };
+
+const DEFAULT_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_TIMEOUT_MS = 15 * 1000;
+const BASE_ORIGIN = "https://opencode.ai";
+const USAGE_URL = `${BASE_ORIGIN}/console/api/v2/usage/export?range=${OPENCODE_USAGE_RANGE}`;
+const BUDGETS_URL = `${BASE_ORIGIN}/console/api/policies/current-budgets`;
+const GO_USAGE_URL = `${BASE_ORIGIN}/zen/go/v1/usage`;
+const GO_WINDOWS = ["rolling", "weekly", "monthly"] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function statusReason(status: number): OpenCodeAccountIssueReason {
+  if (status === 401) return "unauthorized";
+  if (status === 403) return "forbidden";
+  if (status === 429) return "ratelimited";
+  return "http";
+}
+
+function timeoutSignal(ms: number): AbortSignal | undefined {
+  try {
+    if (typeof AbortSignal === "function" && typeof AbortSignal.timeout === "function") {
+      return AbortSignal.timeout(ms);
+    }
+  } catch {
+    // No timeout signal available: the request still runs without one.
+  }
+  return undefined;
+}
+
+async function callText(
+  fetchImpl: UsageFetch,
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs: number,
+): Promise<CallResult> {
+  try {
+    const init: { headers: Record<string, string>; signal?: AbortSignal } = { headers };
+    const signal = timeoutSignal(timeoutMs);
+    if (signal !== undefined) init.signal = signal;
+    const response = await fetchImpl(url, init);
+    if (!response.ok) {
+      return { ok: false, reason: statusReason(response.status), httpStatus: response.status };
+    }
+    const text = await response.text();
+    return { ok: true, status: response.status, text };
+  } catch (error) {
+    const name = isRecord(error) && typeof error.name === "string" ? error.name : "";
+    return { ok: false, reason: name === "TimeoutError" || name === "AbortError" ? "timeout" : "network" };
+  }
+}
+
+function parseCsv(text: string): string[][] | undefined {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let quoted = false;
+  const input = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (input[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          quoted = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      if (field !== "") return undefined;
+      quoted = true;
+    } else if (ch === ",") {
+      row.push(field);
+      field = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && input[i + 1] === "\n") i += 1;
+      row.push(field);
+      field = "";
+      if (row.some((cell) => cell !== "")) rows.push(row);
+      row = [];
+    } else {
+      field += ch;
+    }
+  }
+  if (quoted) return undefined;
+  if (field !== "" || row.length > 0) {
+    row.push(field);
+    if (row.some((cell) => cell !== "")) rows.push(row);
+  }
+  return rows;
+}
+
+function sumColumn(cells: readonly string[]): number | undefined {
+  const value = cells.length === 0 || cells[0].trim() === "" ? 0 : Number(cells[0].trim());
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function unavailableUsage(reason: OpenCodeAccountIssueReason, httpStatus?: number): OpenCodeAccountUsage {
+  return {
+    status: "unavailable",
+    range: OPENCODE_USAGE_RANGE,
+    reason,
+    ...(httpStatus === undefined ? {} : { httpStatus }),
+  };
+}
+
+function parseUsageCsv(text: string): OpenCodeAccountUsage {
+  const rows = parseCsv(text);
+  if (rows === undefined || rows.length === 0) return unavailableUsage("invalid");
+  const header = rows[0].map((cell) => cell.trim().toLowerCase());
+  const columns = [
+    "requests",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_5m_tokens",
+    "cache_write_1h_tokens",
+    "cost_usd",
+  ] as const;
+  const index = new Map<string, number>();
+  for (let i = 0; i < header.length; i++) index.set(header[i], i);
+  const at: Record<(typeof columns)[number], number> = {
+    requests: -1,
+    input_tokens: -1,
+    output_tokens: -1,
+    cache_read_tokens: -1,
+    cache_write_5m_tokens: -1,
+    cache_write_1h_tokens: -1,
+    cost_usd: -1,
+  };
+  for (const name of columns) {
+    const found = index.get(name);
+    if (found === undefined) return unavailableUsage("invalid");
+    at[name] = found;
+  }
+  let requests = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWrite5m = 0;
+  let cacheWrite1h = 0;
+  let costUsd = 0;
+  for (let r = 1; r < rows.length; r++) {
+    const cells = rows[r];
+    const pick = (name: (typeof columns)[number]): number | undefined => {
+      const col = at[name];
+      return col < 0 || col >= cells.length ? undefined : sumColumn([cells[col]]);
+    };
+    const values = {
+      requests: pick("requests"),
+      inputTokens: pick("input_tokens"),
+      outputTokens: pick("output_tokens"),
+      cacheReadTokens: pick("cache_read_tokens"),
+      cacheWrite5m: pick("cache_write_5m_tokens"),
+      cacheWrite1h: pick("cache_write_1h_tokens"),
+      costUsd: pick("cost_usd"),
+    };
+    if (
+      values.requests === undefined ||
+      values.inputTokens === undefined ||
+      values.outputTokens === undefined ||
+      values.cacheReadTokens === undefined ||
+      values.cacheWrite5m === undefined ||
+      values.cacheWrite1h === undefined ||
+      values.costUsd === undefined
+    ) {
+      return unavailableUsage("invalid");
+    }
+    requests += values.requests;
+    inputTokens += values.inputTokens;
+    outputTokens += values.outputTokens;
+    cacheReadTokens += values.cacheReadTokens;
+    cacheWrite5m += values.cacheWrite5m;
+    cacheWrite1h += values.cacheWrite1h;
+    costUsd += values.costUsd;
+  }
+  const cacheWriteTokens = cacheWrite5m + cacheWrite1h;
+  return {
+    status: "ok",
+    range: OPENCODE_USAGE_RANGE,
+    requests: Math.round(requests),
+    inputTokens: Math.round(inputTokens),
+    outputTokens: Math.round(outputTokens),
+    cacheReadTokens: Math.round(cacheReadTokens),
+    cacheWriteTokens: Math.round(cacheWriteTokens),
+    totalTokens: Math.round(inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens),
+    costUsd: Math.round(costUsd * 1_000_000) / 1_000_000,
+  };
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function fetchUsage(
+  fetchImpl: UsageFetch,
+  account: OpenCodeAccountRecord,
+  timeoutMs: number,
+): Promise<OpenCodeAccountUsage> {
+  return callText(
+    fetchImpl,
+    USAGE_URL,
+    { accept: "text/csv", authorization: `Bearer ${account.access}` },
+    timeoutMs,
+  ).then((result) => {
+    if (!result.ok) return unavailableUsage(result.reason, result.httpStatus);
+    return parseUsageCsv(result.text);
+  });
+}
+
+function fetchBudgets(
+  fetchImpl: UsageFetch,
+  account: OpenCodeAccountRecord,
+  orgID: string,
+  timeoutMs: number,
+): Promise<SourceResult> {
+  const headers: Record<string, string> = {
+    accept: "application/json",
+    authorization: `Bearer ${account.access}`,
+    "x-org-id": orgID,
+  };
+  return callText(fetchImpl, BUDGETS_URL, headers, timeoutMs).then((result): SourceResult => {
+    if (!result.ok) {
+      if (result.httpStatus === 403) return { kind: "none" };
+      return {
+        kind: "fail",
+        reason: result.reason,
+        ...(result.httpStatus === undefined ? {} : { httpStatus: result.httpStatus }),
+      };
+    }
+    const parsed = parseJson(result.text);
+    if (!Array.isArray(parsed)) return { kind: "fail", reason: "invalid" };
+    const meters: OpenCodeBudgetMeter[] = [];
+    for (const item of parsed) {
+      if (!isRecord(item)) continue;
+      const limit = item.limitDollars;
+      const spent = item.spentDollars;
+      if (typeof limit !== "number" || !Number.isFinite(limit) || limit < 0) {
+        return { kind: "fail", reason: "invalid" };
+      }
+      if (typeof spent !== "number" || !Number.isFinite(spent) || spent < 0) {
+        return { kind: "fail", reason: "invalid" };
+      }
+      const ruleID = typeof item.ruleID === "string" && item.ruleID !== "" ? item.ruleID : undefined;
+      const resetsAt = typeof item.resetsAt === "number" && Number.isFinite(item.resetsAt) && item.resetsAt > 0
+        ? item.resetsAt
+        : undefined;
+      const percent = limit > 0 ? Math.round((spent / limit) * 10_000) / 100 : 0;
+      meters.push({
+        kind: "budget",
+        ...(ruleID === undefined ? {} : { ruleID }),
+        usedUsd: spent,
+        limitUsd: limit,
+        percent,
+        ...(resetsAt === undefined ? {} : { resetsAt }),
+      });
+    }
+    return { kind: "ok", meters };
+  });
+}
+
+function fetchGo(
+  fetchImpl: UsageFetch,
+  account: OpenCodeAccountRecord,
+  orgID: string,
+  timeoutMs: number,
+): Promise<SourceResult> {
+  const headers: Record<string, string> = {
+    accept: "application/json",
+    authorization: `Bearer ${account.access}`,
+    "x-opencode-org-id": orgID,
+  };
+  return callText(fetchImpl, GO_USAGE_URL, headers, timeoutMs).then((result): SourceResult => {
+    if (!result.ok) {
+      if (result.httpStatus === 403) return { kind: "none" };
+      return {
+        kind: "fail",
+        reason: result.reason,
+        ...(result.httpStatus === undefined ? {} : { httpStatus: result.httpStatus }),
+      };
+    }
+    const parsed = parseJson(result.text);
+    if (!isRecord(parsed) || !isRecord(parsed.usage)) return { kind: "fail", reason: "invalid" };
+    const usage = parsed.usage;
+    const meters: OpenCodeGoMeter[] = [];
+    for (const window of GO_WINDOWS) {
+      const raw = usage[window];
+      if (raw === undefined) continue;
+      if (!isRecord(raw)) return { kind: "fail", reason: "invalid" };
+      const percent = raw.percent;
+      if (typeof percent !== "number" || !Number.isFinite(percent)) return { kind: "fail", reason: "invalid" };
+      const status = typeof raw.status === "string" && raw.status !== "" ? raw.status : undefined;
+      const resetsRaw = typeof raw.resetsAt === "string" ? Date.parse(raw.resetsAt) : Number.NaN;
+      const resetsAt = Number.isFinite(resetsRaw) && resetsRaw > 0 ? resetsRaw : undefined;
+      meters.push({
+        kind: "go",
+        window,
+        percent: Math.max(0, Math.min(100, Math.round(percent * 100) / 100)),
+        ...(status === undefined ? {} : { status }),
+        ...(resetsAt === undefined ? {} : { resetsAt }),
+      });
+    }
+    return { kind: "ok", meters };
+  });
+}
+
+function combineQuota(sources: readonly SourceResult[]): OpenCodeAccountQuota {
+  const meters: OpenCodeQuotaMeter[] = [];
+  let failure: { reason: OpenCodeAccountIssueReason; httpStatus?: number } | undefined;
+  for (const source of sources) {
+    if (source.kind === "ok") meters.push(...source.meters);
+    else if (source.kind === "fail" && failure === undefined) {
+      failure = {
+        reason: source.reason,
+        ...(source.httpStatus === undefined ? {} : { httpStatus: source.httpStatus }),
+      };
+    }
+  }
+  if (meters.length > 0) return { status: "meters", meters };
+  if (failure !== undefined) {
+    return {
+      status: "unavailable",
+      meters: [],
+      reason: failure.reason,
+      ...(failure.httpStatus === undefined ? {} : { httpStatus: failure.httpStatus }),
+    };
+  }
+  return { status: "none", meters: [] };
+}
+
+function fetchQuota(
+  fetchImpl: UsageFetch,
+  account: OpenCodeAccountRecord,
+  timeoutMs: number,
+): Promise<OpenCodeAccountQuota> {
+  const orgID = account.orgID?.trim() ?? "";
+  if (orgID === "") {
+    return Promise.resolve({ status: "unavailable", meters: [], reason: "unusable" });
+  }
+  return Promise.all([
+    fetchBudgets(fetchImpl, account, orgID, timeoutMs),
+    fetchGo(fetchImpl, account, orgID, timeoutMs),
+  ]).then(combineQuota);
+}
+
+function datasetFor(
+  fetchImpl: UsageFetch,
+  account: OpenCodeAccountRecord,
+  now: number,
+  timeoutMs: number,
+): Promise<Dataset> {
+  const usable = isOpenCodeAccountUsable(account, now);
+  if (!usable) {
+    const reason: OpenCodeAccountIssueReason = isOpenCodeAccountExpired(account.expires, now) ? "expired" : "unusable";
+    return Promise.resolve({
+      usage: unavailableUsage(reason),
+      quota: { status: "unavailable", meters: [], reason },
+    });
+  }
+  return Promise.all([fetchUsage(fetchImpl, account, timeoutMs), fetchQuota(fetchImpl, account, timeoutMs)]).then(
+    ([usage, quota]) => ({ usage, quota }),
+  );
+}
+
+function summaryOf(account: OpenCodeAccountRecord, now: number): Omit<OpenCodeAccountUsageInfo, "usage" | "quota"> {
+  return {
+    id: account.id,
+    active: account.active,
+    ...(account.email === undefined ? {} : { email: account.email }),
+    ...(account.accountID === undefined ? {} : { accountID: account.accountID }),
+    ...(account.expires === undefined ? {} : { expires: account.expires }),
+    expired: isOpenCodeAccountExpired(account.expires, now),
+    usable: isOpenCodeAccountUsable(account, now),
+  };
+}
+
+export interface OpenCodeAccountService {
+  snapshot(options?: OpenCodeSnapshotOptions): Promise<OpenCodeAccountSnapshot>;
+}
+
+export function createOpenCodeAccountService(deps: OpenCodeAccountUsageDeps = {}): OpenCodeAccountService {
+  const fetchImpl: UsageFetch =
+    deps.fetchImpl ??
+    ((url, init) => fetch(url, init as RequestInit) as unknown as Promise<FetchResponseLike>);
+  const now = deps.now ?? Date.now;
+  const ttlMs = deps.ttlMs ?? DEFAULT_TTL_MS;
+  const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const readAccounts =
+    deps.readAccounts ?? ((options?: { force?: boolean }) => readOpenCodeAccountRecords(options));
+  const cache = new Map<string, CacheEntry>();
+  const inflight = new Map<string, Promise<Dataset>>();
+
+  function load(account: OpenCodeAccountRecord, at: number, force: boolean): Promise<Dataset> {
+    if (!force) {
+      const cached = cache.get(account.id);
+      if (cached !== undefined && at - cached.at < ttlMs) return Promise.resolve(cached.dataset);
+      const running = inflight.get(account.id);
+      if (running !== undefined) return running;
+    }
+    const pending = datasetFor(fetchImpl, account, at, timeoutMs).then((dataset) => {
+      cache.set(account.id, { at, dataset });
+      return dataset;
+    });
+    inflight.set(account.id, pending);
+    void pending
+      .finally(() => {
+        if (inflight.get(account.id) === pending) inflight.delete(account.id);
+      })
+      .catch(() => undefined);
+    return pending;
+  }
+
+  return {
+    async snapshot(options: OpenCodeSnapshotOptions = {}): Promise<OpenCodeAccountSnapshot> {
+      const force = options.force === true;
+      const at = now();
+      const records = readAccounts(force ? { force: true } : undefined);
+      const present = new Set(records.map((record) => record.id));
+      for (const id of cache.keys()) {
+        if (!present.has(id)) cache.delete(id);
+      }
+      const datasets = await Promise.all(records.map((record) => load(record, at, force)));
+      const accounts: OpenCodeAccountUsageInfo[] = records.map((record, index) => ({
+        ...summaryOf(record, at),
+        usage: (datasets[index] as Dataset).usage,
+        quota: (datasets[index] as Dataset).quota,
+      }));
+      const selectedAccountId = typeof options.selectedAccountId === "string" ? options.selectedAccountId.trim() : "";
+      const activeRecord = records.find((record) => record.active);
+      const activeAccountId = activeRecord === undefined ? null : activeRecord.id;
+      const useOpenCodeAccount = options.useOpenCodeAccount !== false;
+      let effectiveAccountId: string | null = null;
+      if (useOpenCodeAccount && options.apiKeyActive !== true) {
+        const candidate = selectedAccountId === ""
+          ? activeRecord
+          : records.find((record) => record.id === selectedAccountId);
+        if (candidate !== undefined && isOpenCodeAccountUsable(candidate, at)) effectiveAccountId = candidate.id;
+      }
+      return {
+        accounts,
+        selectedAccountId,
+        activeAccountId,
+        effectiveAccountId,
+        useOpenCodeAccount,
+        range: OPENCODE_USAGE_RANGE,
+        fetchedAt: at,
+      };
+    },
+  };
+}

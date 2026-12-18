@@ -1,0 +1,358 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createOpenCodeAccountService, OPENCODE_USAGE_RANGE } from '../src/opencode-account-usage.ts'
+
+const NOW = 1_800_000_000_000
+const FUTURE = NOW + 60 * 60 * 1000
+
+const USAGE_URL = `https://opencode.ai/console/api/v2/usage/export?range=${OPENCODE_USAGE_RANGE}`
+const BUDGETS_URL = 'https://opencode.ai/console/api/policies/current-budgets'
+const GO_URL = 'https://opencode.ai/zen/go/v1/usage'
+
+function account(overrides = {}) {
+  return {
+    id: 'acct-a',
+    active: true,
+    access: 'st_secret_a',
+    refresh: 'rt_refresh_a',
+    expires: FUTURE,
+    email: 'a@example.com',
+    accountID: 'user_a',
+    orgID: 'org_a',
+    ...overrides,
+  }
+}
+
+function response(status, text) {
+  return { ok: status >= 200 && status < 300, status, text: async () => text }
+}
+
+function csvResponse(rows) {
+  const header =
+    'day,user_type,user_id,user_name,provider,model,requests,input_tokens,output_tokens,' +
+    'cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,cost_micro_cents,cost_usd'
+  return response(200, '\uFEFF' + header + '\r\n' + rows.join('\r\n') + '\r\n')
+}
+
+function mockFetch(handlers) {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, headers: { ...init.headers } })
+    const handler = url === USAGE_URL ? handlers.usage : url === BUDGETS_URL ? handlers.budgets : url === GO_URL ? handlers.go : undefined
+    if (handler === undefined) throw new Error(`unexpected URL ${url}`)
+    const value = typeof handler === 'function' ? handler(url, init) : handler
+    if (value instanceof Error) throw value
+    return value
+  }
+  return { calls, fetchImpl }
+}
+
+function serviceWith(accounts, handlers, options = {}) {
+  const mock = mockFetch(handlers)
+  let records = accounts
+  const readCalls = []
+  const service = createOpenCodeAccountService({
+    fetchImpl: mock.fetchImpl,
+    now: options.now ?? (() => NOW),
+    ttlMs: options.ttlMs,
+    timeoutMs: options.timeoutMs,
+    readAccounts: (readOptions) => {
+      readCalls.push(readOptions)
+      return records
+    },
+  })
+  return {
+    service,
+    calls: mock.calls,
+    readCalls,
+    setAccounts(next) {
+      records = next
+    },
+  }
+}
+
+const OK_USAGE = csvResponse([
+  '2026-12-18,user,user_a,"Doe, A",opencode,big-pickle,2,100,50,200,10,20,0,0.012345',
+  '2026-12-17,user,user_a,"A ""quoted"" name",opencode,big-pickle,3,300,150,400,30,40,0,0.001',
+])
+
+test('usage export is aggregated and quota without budgets or Go meters reports none', async () => {
+  const a = account()
+  const ctx = serviceWith(
+    [a],
+    { usage: OK_USAGE, budgets: response(200, '[]'), go: response(403, '{"error":{"metadata":{"reason":"none"}}}') },
+  )
+  const snapshot = await ctx.service.snapshot({
+    selectedAccountId: '',
+    useOpenCodeAccount: true,
+    apiKeyActive: false,
+  })
+
+  assert.deepEqual(snapshot, {
+    accounts: [
+      {
+        id: 'acct-a',
+        active: true,
+        email: 'a@example.com',
+        accountID: 'user_a',
+        expires: FUTURE,
+        expired: false,
+        usable: true,
+        usage: {
+          status: 'ok',
+          range: '30d',
+          requests: 5,
+          inputTokens: 400,
+          outputTokens: 200,
+          cacheReadTokens: 600,
+          cacheWriteTokens: 100,
+          totalTokens: 1300,
+          costUsd: 0.013345,
+        },
+        quota: { status: 'none', meters: [] },
+      },
+    ],
+    selectedAccountId: '',
+    activeAccountId: 'acct-a',
+    effectiveAccountId: 'acct-a',
+    useOpenCodeAccount: true,
+    range: '30d',
+    fetchedAt: NOW,
+  })
+  assert.equal(ctx.calls.length, 3)
+  const byUrl = new Map(ctx.calls.map((call) => [call.url, call.headers]))
+  assert.equal(byUrl.get(USAGE_URL).authorization, 'Bearer st_secret_a')
+  assert.equal(byUrl.get(USAGE_URL).accept, 'text/csv')
+  assert.equal(byUrl.get(BUDGETS_URL).authorization, 'Bearer st_secret_a')
+  assert.equal(byUrl.get(BUDGETS_URL)['x-org-id'], 'org_a')
+  assert.equal(byUrl.get(GO_URL).authorization, 'Bearer st_secret_a')
+  assert.equal(byUrl.get(GO_URL)['x-opencode-org-id'], 'org_a')
+  assert.ok(ctx.calls.every((call) => !call.url.includes('st_secret_a')))
+  const serialized = JSON.stringify(snapshot)
+  assert.ok(!serialized.includes('st_secret_a'))
+  assert.ok(!serialized.includes('rt_refresh_a'))
+  assert.ok(!('access' in snapshot.accounts[0]))
+  assert.ok(!('refresh' in snapshot.accounts[0]))
+})
+
+test('budget and Go meters are parsed, rounded, clamped and reset timestamps normalized', async () => {
+  const a = account()
+  const resetIso = '2026-12-19T00:00:00.000Z'
+  const ctx = serviceWith(
+    [a],
+    {
+      usage: OK_USAGE,
+      budgets: response(
+        200,
+        JSON.stringify([
+          { ruleID: 'rule-1', limitDollars: 20, spentDollars: 5, resetsAt: 1_800_000_100_000 },
+          { limitDollars: 0, spentDollars: 0 },
+        ]),
+      ),
+      go: response(
+        200,
+        JSON.stringify({
+          usage: {
+            rolling: { status: 'ok', percent: 12.345, resetsAt: resetIso },
+            weekly: { status: 'rate-limited', percent: 140 },
+          },
+        }),
+      ),
+    },
+  )
+  const snapshot = await ctx.service.snapshot()
+  const quota = snapshot.accounts[0].quota
+  assert.equal(quota.status, 'meters')
+  assert.deepEqual(quota.meters, [
+    { kind: 'budget', ruleID: 'rule-1', usedUsd: 5, limitUsd: 20, percent: 25, resetsAt: 1_800_000_100_000 },
+    { kind: 'budget', usedUsd: 0, limitUsd: 0, percent: 0 },
+    { kind: 'go', window: 'rolling', percent: 12.35, status: 'ok', resetsAt: Date.parse(resetIso) },
+    { kind: 'go', window: 'weekly', percent: 100, status: 'rate-limited' },
+  ])
+})
+
+test('HTTP, network, timeout and invalid payloads reduce to allowlisted reasons without leaking tokens or bodies', async () => {
+  const a = account()
+
+  const unauthorized = serviceWith(
+    [a],
+    {
+      usage: response(401, 'st_secret_a unauthorized body'),
+      budgets: response(429, 'rt_refresh_a rate limited body'),
+      go: response(403, 'forbidden body'),
+    },
+  )
+  const snap1 = await unauthorized.service.snapshot()
+  assert.deepEqual(snap1.accounts[0].usage, {
+    status: 'unavailable',
+    range: '30d',
+    reason: 'unauthorized',
+    httpStatus: 401,
+  })
+  assert.deepEqual(snap1.accounts[0].quota, {
+    status: 'unavailable',
+    meters: [],
+    reason: 'ratelimited',
+    httpStatus: 429,
+  })
+  const json1 = JSON.stringify(snap1)
+  assert.ok(!json1.includes('st_secret_a'))
+  assert.ok(!json1.includes('rt_refresh_a'))
+  assert.ok(!json1.includes('unauthorized body'))
+  assert.ok(!json1.includes('rate limited body'))
+
+  const timeoutError = Object.assign(new Error('socket timeout st_secret_a'), { name: 'TimeoutError' })
+  const failing = serviceWith(
+    [a],
+    {
+      usage: timeoutError,
+      budgets: new Error('network st_secret_a'),
+      go: response(200, 'not json'),
+    },
+  )
+  const snap2 = await failing.service.snapshot()
+  assert.deepEqual(snap2.accounts[0].usage, {
+    status: 'unavailable',
+    range: '30d',
+    reason: 'timeout',
+  })
+  assert.deepEqual(snap2.accounts[0].quota, {
+    status: 'unavailable',
+    meters: [],
+    reason: 'network',
+  })
+  assert.ok(!JSON.stringify(snap2).includes('st_secret_a'))
+
+  const invalid = serviceWith(
+    [a],
+    {
+      usage: response(200, 'wrong,headers\n1,2'),
+      budgets: response(200, '{"not":"an array"}'),
+      go: response(403, 'forbidden'),
+    },
+  )
+  const snap3 = await invalid.service.snapshot()
+  assert.equal(snap3.accounts[0].usage.reason, 'invalid')
+  assert.deepEqual(snap3.accounts[0].quota, { status: 'unavailable', meters: [], reason: 'invalid' })
+
+  const httpError = serviceWith(
+    [a],
+    {
+      usage: response(500, 'st_secret_a'),
+      budgets: response(200, '[{"limitDollars":"bad"}]'),
+      go: response(200, '{"usage":{"rolling":{"percent":"bad"}}}'),
+    },
+  )
+  const snap4 = await httpError.service.snapshot()
+  assert.deepEqual(snap4.accounts[0].usage, { status: 'unavailable', range: '30d', reason: 'http', httpStatus: 500 })
+  assert.equal(snap4.accounts[0].quota.reason, 'invalid')
+})
+
+test('missing orgID, expired and unusable accounts skip quota or all network calls', async () => {
+  const noOrg = account({ orgID: undefined })
+  const missingOrg = serviceWith([noOrg], { usage: OK_USAGE, budgets: response(200, '[]'), go: response(403, '') })
+  const snap1 = await missingOrg.service.snapshot()
+  assert.equal(snap1.accounts[0].usage.status, 'ok')
+  assert.deepEqual(snap1.accounts[0].quota, { status: 'unavailable', meters: [], reason: 'unusable' })
+  assert.equal(missingOrg.calls.length, 1)
+  assert.equal(missingOrg.calls[0].url, USAGE_URL)
+
+  const expired = account({ expires: NOW - 1 })
+  const expiredCtx = serviceWith([expired], { usage: OK_USAGE, budgets: response(200, '[]'), go: response(403, '') })
+  const snap2 = await expiredCtx.service.snapshot()
+  assert.equal(snap2.accounts[0].expired, true)
+  assert.equal(snap2.accounts[0].usable, false)
+  assert.deepEqual(snap2.accounts[0].usage, { status: 'unavailable', range: '30d', reason: 'expired' })
+  assert.deepEqual(snap2.accounts[0].quota, { status: 'unavailable', meters: [], reason: 'expired' })
+  assert.equal(expiredCtx.calls.length, 0)
+
+  const unusable = account({ access: 'sk_not_an_account_token' })
+  const unusableCtx = serviceWith([unusable], { usage: OK_USAGE, budgets: response(200, '[]'), go: response(403, '') })
+  const snap3 = await unusableCtx.service.snapshot()
+  assert.equal(snap3.accounts[0].usable, false)
+  assert.equal(snap3.accounts[0].usage.reason, 'unusable')
+  assert.equal(snap3.accounts[0].quota.reason, 'unusable')
+  assert.equal(unusableCtx.calls.length, 0)
+})
+
+test('cache honours TTL, force refreshes, prunes removed accounts and dedupes in-flight loads', async () => {
+  const a = account()
+  const b = account({ id: 'acct-b', active: true, access: 'st_b', refresh: 'rt_b', email: 'b@example.com' })
+  let now = NOW
+  const handlers = { usage: OK_USAGE, budgets: response(200, '[]'), go: response(403, '') }
+  const ctx = serviceWith([a], handlers, { now: () => now, ttlMs: 1000 })
+
+  await ctx.service.snapshot()
+  assert.equal(ctx.calls.length, 3)
+  await ctx.service.snapshot()
+  assert.equal(ctx.calls.length, 3, 'within TTL no refetch')
+  now += 1000
+  await ctx.service.snapshot()
+  assert.equal(ctx.calls.length, 6, 'expired TTL refetches')
+  await ctx.service.snapshot({ force: true })
+  assert.equal(ctx.calls.length, 9, 'force bypasses cache')
+  assert.deepEqual(ctx.readCalls.at(-1), { force: true })
+
+  ctx.setAccounts([b])
+  await ctx.service.snapshot()
+  assert.equal(ctx.calls.length, 12)
+  ctx.setAccounts([a])
+  await ctx.service.snapshot()
+  assert.equal(ctx.calls.length, 15, 'pruned account is fetched again even within TTL')
+
+  // Deduplicate concurrent non-forced snapshots.
+  const pending = []
+  let reads = 0
+  const dedupe = createOpenCodeAccountService({
+    now: () => NOW,
+    readAccounts: () => [a],
+    fetchImpl: (url) => {
+      reads += 1
+      return new Promise((resolve) => {
+        pending.push({ url, resolve })
+      })
+    },
+  })
+  const p1 = dedupe.snapshot()
+  const p2 = dedupe.snapshot()
+  assert.equal(reads, 3, 'only one request per endpoint while in flight')
+  for (const entry of pending.splice(0)) {
+    if (entry.url === USAGE_URL) entry.resolve(OK_USAGE)
+    else if (entry.url === BUDGETS_URL) entry.resolve(response(200, '[]'))
+    else entry.resolve(response(403, ''))
+  }
+  const [s1, s2] = await Promise.all([p1, p2])
+  assert.equal(reads, 3)
+  assert.deepEqual(s1, s2)
+})
+
+test('effectiveAccountId follows explicit selection with no fallback and respects key priority switches', async () => {
+  const a = account()
+  const b = account({ id: 'acct-b', active: false, access: 'st_secret_b', refresh: 'rt_b', email: 'b@example.com' })
+  const handlers = { usage: OK_USAGE, budgets: response(200, '[]'), go: response(403, '') }
+  const ctx = serviceWith([a, b], handlers)
+
+  const selected = await ctx.service.snapshot({ selectedAccountId: ' acct-b ' })
+  assert.equal(selected.selectedAccountId, 'acct-b')
+  assert.equal(selected.activeAccountId, 'acct-a')
+  assert.equal(selected.effectiveAccountId, 'acct-b')
+
+  const missing = await ctx.service.snapshot({ selectedAccountId: 'missing' })
+  assert.equal(missing.effectiveAccountId, null, 'missing explicit selection never falls back to the active account')
+
+  const auto = await ctx.service.snapshot({ selectedAccountId: '   ' })
+  assert.equal(auto.effectiveAccountId, 'acct-a')
+
+  const keyed = await ctx.service.snapshot({ selectedAccountId: 'acct-b', apiKeyActive: true })
+  assert.equal(keyed.effectiveAccountId, null)
+
+  const optedOut = await ctx.service.snapshot({ selectedAccountId: 'acct-b', useOpenCodeAccount: false })
+  assert.equal(optedOut.effectiveAccountId, null)
+  assert.equal(optedOut.useOpenCodeAccount, false)
+
+  const expiredCtx = serviceWith([a, { ...b, expires: NOW - 1 }], handlers)
+  const expiredSelected = await expiredCtx.service.snapshot({ selectedAccountId: 'acct-b' })
+  assert.equal(expiredSelected.effectiveAccountId, null)
+  const expiredActive = await serviceWith([{ ...a, expires: NOW - 1 }, b], handlers).service.snapshot()
+  assert.equal(expiredActive.effectiveAccountId, null)
+})

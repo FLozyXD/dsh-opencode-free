@@ -7,8 +7,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 在 DeepSeek Harness（DSH）中使用 [OpenCode Zen](https://opencode.ai/docs/providers)
-免費模型，不必安裝 OpenCode，也不必另外架設伺服器。預設匿名使用；若本機 OpenCode
-帳號已登入，插件可唯讀沿用其有效登入，也可設定選用的 Zen API key。
+免費模型，不必安裝 OpenCode，也不必另外架設伺服器。預設匿名使用；若本機有 OpenCode
+帳號，可從插件詳情頁列出並唯讀選取帳號、查看其 30 天用量與額度計量，也可設定選用的
+Zen API key。
 
 > [!IMPORTANT]
 > **匿名路徑盡力而為，隨時可能失效。** Zen 文件寫明 *Free-tier chat models require OpenCode*
@@ -24,6 +25,9 @@
   [免費層檢查什麼](docs/free-tier-gate.zh-TW.md)，內含標註日期的實測。
 - **沒有內建模型清單：** 選單跟隨 Zen 官方模型清單：對話模型且所有已宣告價格皆為零。
   更新採惰性觸發，更新失敗時保留上一份可用清單。可在詳情頁隱藏個別模型。
+- **帳號選取與用量：** 詳情頁以唯讀方式列出本機 OpenCode OAuth 帳號，在插件設定中選取
+  （不寫入 OpenCode 資料庫），並顯示各帳號 30 天 token 用量；上游有回報時也顯示
+  預算／Go 額度計量，免費層沒有額度 API 時會如實標示。
 - **DSH 原生整合：** 模型出現在 **OpenCode Zen Free** 下，支援串流、推理、工具呼叫、
   用量與取消請求。
 - **可用性檢查：** 詳情頁提供探測結果與延遲；額度限制與准入拒絕不會移除模型。
@@ -88,6 +92,12 @@ dsh plugin --profile web remove dsh-opencode-free
 模型選單顯示當前目錄，不採用固定模型清單。上下文大小、圖片支援與推理等級取自
 各模型已發布的資料。更新失敗時保留快取；沒有快取時，退回 pi-ai 內建的模型集。
 
+詳情頁也提供本機 OpenCode 帳號區塊。選取帳號（或**自動**）只會寫入本插件的
+`openCodeAccountId` 設定，不會在 OpenCode 內切換帳號，也不會編輯 `opencode.db`。
+每個列出的帳號會顯示來自 OpenCode Console 的 30 天 token 用量，以及上游提供時的
+額度計量。帳號資料快取 5 分鐘，按**重新整理用量**可再次抓取；免費層帳號沒有上游
+額度 API，會顯示無額度資料的提示。
+
 在插件詳情頁啟用或隱藏模型，並按「立即探測」檢查可用性。讀取模型清單時，
 每天也會自動觸發一輪檢查。**檢查會送出真實推理請求並消耗額度**，逐一詢問已啟用
 的模型。結果會保留至重啟之後。
@@ -98,15 +108,16 @@ dsh plugin --profile web remove dsh-opencode-free
 
 ## 選用 API key
 
-優先順序：插件 `config.apiKey` → 環境變數 `OPENCODE_API_KEY` → 本機作用中的 OpenCode
-帳號（唯讀）→ 匿名 `public`。帳號沿用預設開啟；在插件設定加上
-`useOpenCodeAccount: false` 可略過。插件沒有自己的登入流程，不會寫入 OpenCode 的
-憑證資料庫，也不會自動切換付費模型。憑證只改變驗證身份與額度，不改變模型清單，也不保證
-能存取已不可用的模型。
+優先順序：插件 `config.apiKey` → 環境變數 `OPENCODE_API_KEY` → 本機選取的 OpenCode
+帳號（唯讀；`openCodeAccountId` 留空時為作用中帳號）→ 匿名 `public`。帳號沿用預設開啟；
+在插件設定加上 `useOpenCodeAccount: false` 可略過。插件沒有自己的登入流程，不會寫入
+OpenCode 的憑證資料庫，也不會自動切換付費模型。憑證只改變驗證身份與額度，不改變模型
+清單，也不保證能存取已不可用的模型。
 
-本機帳號備援只會讀取 OpenCode `opencode.db` 中有效且未過期的 `opencode` OAuth 憑證；
-缺少、過期或無法讀取時會退回匿名 `public`。OpenCode 帳號請求與匿名請求使用相同的免費層
-請求調整，並加上 OpenCode 要求的系統提示語句。
+本機帳號備援只會以唯讀方式讀取 OpenCode `opencode.db` 中所選的 `opencode` OAuth 憑證
+（自動模式為作用中的憑證），且僅在未過期時使用；明確選取的帳號若缺少、過期或無法讀取，
+會退回匿名 `public`，不會改用其他本機帳號。OpenCode 帳號請求與匿名請求使用相同的
+免費層請求調整，並加上 OpenCode 要求的系統提示語句。
 
 Zen 對 OpenCode 以外的客戶端只提供付費模型，費用記在 key 所屬帳戶
 （[Zen 文件〈Endpoints〉](https://opencode.ai/docs/zen)）。key 是匿名路徑的穩定付費替代，
@@ -155,6 +166,10 @@ Desktop 請在目標 profile 的 `cordis.patch.yml` 設定 key，不要依賴 sh
   其他插件呼叫該端點時，也會套用身份標頭。
 - **Profile 依賴：** 詳情頁路由需要 `webServer` 服務，內建的 `headless` profile
   不提供這項服務。
+- **帳號用量請求：** 帳號面板由主機唯讀讀取 OpenCode OAuth 中介資料與權杖，只會把所選
+  帳號的權杖送往 `opencode.ai` 的 Console／Go 用量端點，並快取 5 分鐘的加總非機密
+  結果；不會把 access／refresh 權杖或上游原始內容送回瀏覽器。權杖更新由 OpenCode 負責，
+  過期權杖會略過。
 - **除錯隱私：** `DSH_OPENCODE_FREE_DEBUG=1` 可啟用診斷。記錄只標示憑證種類
   （`anonymous` 或 `key`），不含任何片段；上游拒絕只記錄狀態、閘門標記與錯誤代碼，
   不記錄其文字。請求與 session 識別碼仍會出現，請不要公開原始記錄。
@@ -170,6 +185,8 @@ Desktop 請在目標 profile 的 `cordis.patch.yml` 設定 key，不要依賴 sh
 | `403 FreeTierError … only be used from within OpenCode` | 上游拒絕准入，單憑此訊息無法判定是 IP 限制、key 無效或模型下架。重裝不能修復准入規則。 |
 | 灰色「未測到」 | 本輪無法判定，不代表模型已下架。先閱讀橫幅原因，再決定是否重試探測。 |
 | HTTP `200` 但沒有回覆 | HTTP 成功不等於回覆完成。請嘗試其他模型，並保留模型 ID 與已去敏的錯誤供診斷。 |
+| 帳號區塊顯示無額度資料 | 免費層沒有公開每日額度 API，此提示屬正常；Go／預算計量只在 Console 回報時顯示。 |
+| 帳號用量不可用 | 檢查 `opencode.ai` 連線與本機帳號權杖是否過期；OpenCode 更新權杖後按**重新整理用量**。 |
 
 請透過 [GitHub Issues](https://github.com/x5427876/dsh-opencode-free/issues)
 回報問題，附上插件與 DSH 版本、作業系統、profile 及去敏後的錯誤。

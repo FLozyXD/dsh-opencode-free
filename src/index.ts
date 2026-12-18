@@ -41,6 +41,8 @@ import {
 import type { ProbeStreamer } from "./zen-provider.js";
 import { needsOpenCodeCiphers, zenHttpsFetch } from "./zen-tls.js";
 import { openCodeAccountAccessToken } from "./opencode-account.js";
+import { createOpenCodeAccountService } from "./opencode-account-usage.js";
+import type { OpenCodeAccountService, OpenCodeSnapshotOptions } from "./opencode-account-usage.js";
 
 export {
   BASE_URL,
@@ -83,12 +85,22 @@ export const inject: readonly string[] = ["llm", "webServer"];
 const CATALOG_ROUTE = "/dsh-opencode-free/api/catalog";
 const REFRESH_ROUTE = "/dsh-opencode-free/api/refresh";
 const PROBE_ROUTE = "/dsh-opencode-free/api/probe";
+const ACCOUNTS_ROUTE = "/dsh-opencode-free/api/accounts";
 
 /** Plugin configuration: the optional Zen key and automatic local-account fallback. */
 export interface Config {
   readonly apiKey?: string | undefined;
   /** Use the active local OpenCode OAuth account when no key is configured. Defaults to true. */
   readonly useOpenCodeAccount?: boolean | undefined;
+  /**
+   * Local OpenCode credential id picked in the detail-page card. Empty means
+   * the account OpenCode marks active. Stored in this plugin's own volatile
+   * row (never in OpenCode's database).
+   */
+  readonly openCodeAccountId?:
+    | string
+    | { readonly get: () => string | undefined }
+    | undefined;
   // Volatile: DSH only serves configForms rows (and accepts live writes) for
   // volatile fields. Without this flag the detail-page card has no scope and
   // renders nothing. Cordis delivers a live Volatile ref at runtime; the
@@ -100,6 +112,7 @@ export interface Config {
 export const Config = z.object({
   apiKey: z.string(),
   useOpenCodeAccount: z.boolean().default(true),
+  openCodeAccountId: z.string().default("").volatile(),
   hiddenModels: z.array(z.string()).default([]).volatile(),
 });
 
@@ -243,6 +256,76 @@ function sameOrigin(req: RouteRequest): boolean {
   }
 }
 
+function liveConfigString(raw: unknown): string {
+  const getter =
+    typeof raw === "object" && raw !== null && "get" in raw
+      ? (raw as { readonly get?: unknown }).get
+      : undefined;
+  const value: unknown = typeof getter === "function" ? (getter as () => unknown)() : raw;
+  return typeof value === "string" ? value.trim() : "";
+}
+
+interface AccountRouteState {
+  readonly selectedAccountId: string;
+  readonly useOpenCodeAccount: boolean;
+  readonly apiKeyActive: boolean;
+}
+
+function registerAccountRoutes(
+  ctx: HostContext,
+  service: OpenCodeAccountService,
+  stateOf: () => AccountRouteState,
+): void {
+  try {
+    ctx.inject(["webServer"], (child: never) => {
+      const wctx = child as unknown as WebServerContext;
+      try {
+        const accountsHandler: RouteHandler = (req, res) => {
+          const method = (req.method ?? "GET").toUpperCase();
+          if (method !== "GET" && method !== "POST") {
+            sendJson(res, 405, { error: "method not allowed" });
+            return;
+          }
+          if (method === "POST" && !sameOrigin(req)) {
+            sendJson(res, 403, { error: "forbidden", reason: "cross-origin" });
+            return;
+          }
+          const state = stateOf();
+          const options: OpenCodeSnapshotOptions = {
+            force: method === "POST",
+            selectedAccountId: state.selectedAccountId,
+            useOpenCodeAccount: state.useOpenCodeAccount,
+            apiKeyActive: state.apiKeyActive,
+          };
+          service
+            .snapshot(options)
+            .then((snapshot) => sendJson(res, 200, snapshot))
+            .catch(() => sendJson(res, 500, { error: "account snapshot failed" }));
+        };
+        const dispose = wctx.webServer.register({
+          kind: "prefix",
+          path: ACCOUNTS_ROUTE,
+          handler: accountsHandler,
+        });
+        wctx.effect(
+          () => () => {
+            try {
+              dispose();
+            } catch {
+              // Best effort: another instance already released the route.
+            }
+          },
+          "opencode-free: account routes",
+        );
+      } catch (error) {
+        console.warn(`opencode-free: account routes failed: ${(error as Error)?.message ?? error}`);
+      }
+    });
+  } catch (error) {
+    console.warn(`opencode-free: webServer wiring failed: ${(error as Error)?.message ?? error}`);
+  }
+}
+
 function registerCatalogRoutes(ctx: HostContext, catalog: Catalog): void {
   try {
     ctx.inject(["webServer"], (child: never) => {
@@ -351,14 +434,18 @@ function registerCatalogRoutes(ctx: HostContext, catalog: Catalog): void {
 export function apply(ctx: HostContext, config?: Config): void {
   const configuredKey = config?.apiKey?.trim() || undefined;
   const useOpenCodeAccount = config?.useOpenCodeAccount !== false;
-  // Priority: explicit plugin key -> OPENCODE_API_KEY -> active OpenCode
-  // account OAuth token -> anonymous `public`. The account token is read
-  // fresh from OpenCode's local database (read-only), so signing in or
-  // switching accounts in OpenCode is picked up without restarting DSH.
+  // Priority: explicit plugin key -> OPENCODE_API_KEY -> selected OpenCode
+  // account OAuth token (or the active one when no account was picked) ->
+  // anonymous `public`. The account list and token are read fresh from
+  // OpenCode's local database (read-only), so signing in or switching accounts
+  // in OpenCode is picked up without restarting DSH.
+  const rawAccountId: unknown = config?.openCodeAccountId;
+  const selectedAccountId = (): string => liveConfigString(rawAccountId);
+  const hasApiKey = (): boolean => configuredKey !== undefined || (process.env[ZEN_API_KEY_ENV]?.trim() ?? "") !== "";
   const getConfigKey = (): string | undefined =>
     configuredKey ||
     process.env[ZEN_API_KEY_ENV]?.trim() ||
-    (useOpenCodeAccount ? openCodeAccountAccessToken() : undefined) ||
+    (useOpenCodeAccount ? openCodeAccountAccessToken(selectedAccountId() || undefined) : undefined) ||
     undefined;
 
   // Zen's own model list owns WHICH free models exist; the probe says which of
@@ -410,6 +497,11 @@ export function apply(ctx: HostContext, config?: Config): void {
       }),
   });
   registerCatalogRoutes(ctx, catalog);
+  registerAccountRoutes(ctx, createOpenCodeAccountService(), () => ({
+    selectedAccountId: selectedAccountId(),
+    useOpenCodeAccount,
+    apiKeyActive: hasApiKey(),
+  }));
 
   provider = zenProvider(() => undefined, getConfigKey, { catalog });
   const filtered = {

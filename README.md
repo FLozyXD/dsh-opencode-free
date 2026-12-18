@@ -8,8 +8,9 @@
 
 Use free [OpenCode Zen](https://opencode.ai/docs/providers) models in DeepSeek
 Harness (DSH), without installing OpenCode or running a separate server.
-Access is anonymous by default; when a local OpenCode account is available, the
-plugin can reuse its active login read-only, or use an optional Zen API key.
+Access is anonymous by default; when local OpenCode accounts are available, the
+plugin can list and select one read-only from its detail page, show their
+30-day usage and quota meters, or use an optional Zen API key.
 
 > [!IMPORTANT]
 > **The anonymous path is best effort and may stop working at any time.**
@@ -29,6 +30,11 @@ plugin can reuse its active login read-only, or use an optional Zen API key.
 - **No built-in model list.** The picker follows Zen's official model list: chat
   models whose declared prices are all zero. Refreshes are lazy, and a failed
   refresh keeps the last good list. Hide individual models from the detail page.
+- **Account picker and usage.** The detail page lists local OpenCode OAuth
+  accounts read-only, selects one in plugin configuration without touching the
+  OpenCode database, and shows per-account 30-day token usage plus budget/Go
+  quota meters when upstream exposes them; free-tier quota has no API and is
+  labeled accordingly.
 - **Native in DSH.** Models appear under **OpenCode Zen Free** with streaming,
   reasoning, tool calls, usage, and cancellation.
 - **Availability checks.** The detail page shows probe results and latency. Quota
@@ -102,6 +108,14 @@ Context sizes, image support, and reasoning levels come from each model's
 published metadata. Failed refreshes preserve the cached list; without a cache,
 the plugin falls back to pi-ai's bundled models.
 
+The detail page also shows a local OpenCode account section. Picking an account
+(or **Auto**) only writes this plugin's `openCodeAccountId` setting; it never
+switches accounts in OpenCode or edits `opencode.db`. Each listed account shows
+30-day token usage from OpenCode Console and, when available, quota meters. The
+account data is cached for 5 minutes and the **Refresh usage** button fetches it
+again; free-tier accounts have no upstream quota API and show a no-quota-data
+note.
+
 On the plugin detail page, enable or hide models and use **Probe now** to check
 availability. Reading the model list also triggers a check once per local day.
 **Checks send real inference requests and consume quota**, one enabled model at
@@ -115,18 +129,20 @@ for refresh, removal, and cache behavior.
 ## Optional API key
 
 Key priority: plugin `config.apiKey` → `OPENCODE_API_KEY` environment variable →
-active local OpenCode account (read-only) → anonymous `public`. Account reuse is
-enabled by default; set `useOpenCodeAccount: false` in the plugin config to skip
-it. There is no plugin login flow, the plugin never writes the OpenCode
-credential database, and it never switches to a paid model automatically. A
-credential changes authentication and quota, not the model list; it does not
-guarantee access to an unavailable model.
+selected local OpenCode account (read-only; the active account when
+`openCodeAccountId` is empty) → anonymous `public`. Account reuse is enabled by
+default; set `useOpenCodeAccount: false` in the plugin config to skip it. There
+is no plugin login flow, the plugin never writes the OpenCode credential
+database, and it never switches to a paid model automatically. A credential
+changes authentication and quota, not the model list; it does not guarantee
+access to an unavailable model.
 
-The local-account fallback reads the active `opencode` OAuth credential from
-OpenCode's `opencode.db` only while it is unexpired; missing, expired, or
-unreadable credentials fall back to the anonymous `public` tier. Account
-requests use the same free-tier request shaping as anonymous access, plus
-OpenCode's required system-prompt phrase.
+The local-account fallback reads the selected `opencode` OAuth credential, or
+the active one in **Auto** mode, from OpenCode's `opencode.db` read-only and only
+while it is unexpired; a missing, expired, or unreadable explicit selection
+falls back to anonymous `public` (not another local account). Account requests
+use the same free-tier request shaping as anonymous access, plus OpenCode's
+required system-prompt phrase.
 
 Zen serves only paid models to clients other than OpenCode, and bills them to
 the key's account ([Zen docs, "Endpoints"](https://opencode.ai/docs/zen)). A key
@@ -184,6 +200,12 @@ Compaction is a separate request.
   in the same process also receive the identity headers.
 - **Profile dependency:** a `webServer` service is required for detail-page
   routes. The built-in `headless` profile does not provide it.
+- **Account usage requests:** the account panel reads local OpenCode OAuth
+  metadata and tokens read-only on the host and sends the chosen account tokens
+  only to `opencode.ai` Console/Go usage endpoints. Aggregated non-secret
+  results are cached for 5 minutes; no access/refresh token or raw upstream body
+  is returned to the browser. Token renewal stays with OpenCode, and expired
+  tokens are skipped.
 - **Debug privacy:** `DSH_OPENCODE_FREE_DEBUG=1` enables diagnostics. Logs name
   the credential kind (`anonymous` or `key`) and never any part of it. Upstream
   refusals contribute only the status, gate marker and error code, not their
@@ -201,6 +223,8 @@ Compaction is a separate request.
 | `403 FreeTierError … only be used from within OpenCode` | Upstream rejected admission. This alone does not identify an IP restriction, invalid key, or retired model. Reinstalling is not a gate fix. |
 | Grey “not measured” rows | The check was inconclusive, not evidence that a model is gone. Read the banner before deciding whether to probe again. |
 | HTTP `200` but no reply | HTTP success is not a completed response. Try another model; preserve the model ID and sanitized error for diagnosis. |
+| Account section shows no quota data | Free-tier accounts do not expose a daily quota API; the note is expected. Go/budget meters appear only where Console reports them. |
+| Account usage is unavailable | Check `opencode.ai` reachability and whether the local account token is expired; press **Refresh usage** after OpenCode renews it. |
 
 Report bugs through [GitHub Issues](https://github.com/x5427876/dsh-opencode-free/issues)
 with your plugin/DSH versions, OS, profile, and sanitized error. Never post keys,
