@@ -230,18 +230,34 @@ function catalogPayload(catalog: Catalog): Record<string, unknown> {
 }
 
 /**
- * Same-origin fence for the one mutating route (mirrors dsh-gitbash-shell's
- * `fenceToolRequest`): a POST must carry an Origin/Referer matching Host, so a
- * third-party page cannot drive a refresh. The GET route is read-only and
- * passes trivially, which is why only the refresh handler calls this.
+ * Same-origin fence for every route that mutates state or spends quota
+ * (mirrors dsh-gitbash-shell's `fenceToolRequest`).
+ *
+ * A normal browser POST must carry an Origin/Referer matching Host, so a
+ * third-party page cannot drive the route. DSH Desktop is an additional
+ * trusted caller: its main window is served from `dsh-app://app/`, and the
+ * Electron main process validates that origin before forwarding the request
+ * to the loopback host. The forwarder then strips `Origin` (and
+ * `Sec-Fetch-Site`), so the host sees a loopback Host with either no origin
+ * pair or the shell origin in `Referer`. Accepting that shape is what lets
+ * the account panel's button work in Desktop without weakening the browser
+ * fence.
  */
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "0.0.0.0"]);
+
+function isDesktopAppOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "dsh-app:" && url.host === "app";
+  } catch {
+    return false;
+  }
+}
 
 function sameOrigin(req: RouteRequest): boolean {
   const headers = req.headers ?? {};
   const host = headers.host ?? "";
-  const origin = headers.origin ?? headers.referer ?? "";
-  if (host === "" || origin === "") return false;
+  if (host === "") return false;
   // The Host header must name THIS machine. Comparing Origin against Host only
   // proves the two agree with each other, and under DNS rebinding an attacker
   // page at evil.com resolves to 127.0.0.1 — so both headers read evil.com and
@@ -251,6 +267,19 @@ function sameOrigin(req: RouteRequest): boolean {
   //.
   const name = host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0];
   if (!LOCAL_HOSTS.has(name.toLowerCase())) return false;
+  const origin = (headers.origin ?? "").trim();
+  if (origin === "") {
+    const referer = (headers.referer ?? "").trim();
+    // No browser provenance at all: the Desktop forwarder stripped both, or a
+    // local non-browser client called the loopback route directly.
+    if (referer === "" || isDesktopAppOrigin(referer)) return true;
+    try {
+      return new URL(referer).host === host;
+    } catch {
+      return false;
+    }
+  }
+  if (isDesktopAppOrigin(origin)) return true;
   try {
     return new URL(origin).host === host;
   } catch {
@@ -529,9 +558,20 @@ export function apply(ctx: HostContext, config?: Config): void {
   registerCatalogRoutes(ctx, catalog);
   const accountService = createOpenCodeAccountService({
     checkAccount: async (account) => {
-      // One model for every account so the answers compare like for like. The
-      // catalogue's effective list already excludes models a probe judged dead.
-      const model = catalog.effectiveModels()[0] ?? template ?? builtinFreeModels()[0];
+      // One model for every account so the answers compare like for like.
+      // Prefer a model the user can see: the effective list excludes models a
+      // probe judged dead but still includes hidden ones, and a check should
+      // not measure quota against a model the user switched off. If every
+      // effective model is hidden, keep the first effective one rather than
+      // falling back to a model the live list does not offer.
+      const effective = catalog.effectiveModels();
+      const model =
+        effective.find((candidate) => !isHidden(candidate.id)) ??
+        effective[0] ??
+        (template !== undefined && !isHidden(template.id) ? template : undefined) ??
+        builtinFreeModels().find((candidate) => !isHidden(candidate.id)) ??
+        template ??
+        builtinFreeModels()[0];
       if (model === undefined) return { status: "error", reason: "model" };
       return await checkAccountAccess(model, {
         provider: provider as unknown as ProbeStreamer,
