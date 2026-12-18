@@ -53,6 +53,7 @@ window.__ModuleLoader__.load({
 		var REFRESH_URL = "/dsh-opencode-free/api/refresh";
 		var PROBE_URL = "/dsh-opencode-free/api/probe";
 		var ACCOUNTS_URL = "/dsh-opencode-free/api/accounts";
+		var CHECK_URL = "/dsh-opencode-free/api/account-check";
 
 		// ── dictionaries (zh/en inline; model ids are never translated) ──────
 		//
@@ -119,6 +120,14 @@ window.__ModuleLoader__.load({
 			"accounts.desc": "选择此插件调用的本地 OpenCode OAuth 账号；配置了 key 或环境变量时，key 仍然优先。",
 			"accounts.refresh": "刷新用量",
 			"accounts.refreshing": "刷新中…",
+			"accounts.check": "检查额度",
+			"accounts.checking": "检查中…",
+			"accounts.checkDesc": "每个账号发送一次最小请求（约 16 个输出 token），看谁能正常回答、谁报告额度用尽。",
+			"accounts.checkFailed": "检查额度失败，保留上次结果。",
+			"accounts.checkOk": "额度正常",
+			"accounts.checkQuota": "额度用尽",
+			"accounts.checkError": "检查失败",
+			"accounts.checkedAt": "检查于",
 			"accounts.loading": "正在读取本地账号与用量…",
 			"accounts.loadFailed": "读取账号信息失败，宿主暂时没有回应。",
 			"accounts.refreshFailed": "刷新账号用量失败，保留上次结果。",
@@ -159,6 +168,7 @@ window.__ModuleLoader__.load({
 			"accounts.issue.network": "网络错误",
 			"accounts.issue.timeout": "请求超时",
 			"accounts.issue.invalid": "数据无效",
+			"accounts.issue.model": "模型不可用",
 			"accounts.issue.http": "上游错误",
 			"accounts.writeFailed": "切换账号失败"
 		};
@@ -222,6 +232,14 @@ window.__ModuleLoader__.load({
 			"accounts.desc": "Choose the local OpenCode OAuth account this plugin uses; a configured key or environment variable still takes priority.",
 			"accounts.refresh": "Refresh usage",
 			"accounts.refreshing": "Refreshing…",
+			"accounts.check": "Check quota",
+			"accounts.checking": "Checking…",
+			"accounts.checkDesc": "Sends one minimal request per account (about 16 output tokens) to see which accounts answer and which report quota exhausted.",
+			"accounts.checkFailed": "Could not check quotas; the previous result is kept.",
+			"accounts.checkOk": "Quota OK",
+			"accounts.checkQuota": "Quota exhausted",
+			"accounts.checkError": "Check failed",
+			"accounts.checkedAt": "Checked",
 			"accounts.loading": "Loading local accounts and usage…",
 			"accounts.loadFailed": "Could not load account details — the host did not answer.",
 			"accounts.refreshFailed": "Could not refresh account usage; the previous result is kept.",
@@ -262,6 +280,7 @@ window.__ModuleLoader__.load({
 			"accounts.issue.network": "Network error",
 			"accounts.issue.timeout": "Timed out",
 			"accounts.issue.invalid": "Invalid response",
+			"accounts.issue.model": "Model unavailable",
 			"accounts.issue.http": "Upstream error",
 			"accounts.writeFailed": "Could not switch account"
 		};
@@ -416,6 +435,7 @@ window.__ModuleLoader__.load({
 			".opf-quota-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:12px;color:#1D1D1F}",
 			".opf-quota-label{font-weight:500}",
 			".opf-quota-detail{color:#6B6B72}",
+			".opf-account-check{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}",
 			".opf-account-note{margin:6px 0 0;font-size:12px;line-height:1.6;color:#6B6B72}"
 		].join("\n");
 
@@ -624,10 +644,12 @@ window.__ModuleLoader__.load({
 		// setBusy(false) / setProbing(false) never run and BOTH toolbar buttons stay
 		// disabled until the page is reloaded.
 		var REQUEST_TIMEOUT_MS = 20000;
-		function getJSON(url, options) {
+		function getJSON(url, options, timeoutMs) {
 			var merged = Object.assign({}, options);
 			if (typeof AbortSignal === "function" && typeof AbortSignal.timeout === "function") {
-				merged.signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+				merged.signal = AbortSignal.timeout(
+					typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : REQUEST_TIMEOUT_MS
+				);
 			}
 			return fetch(url, merged);
 		}
@@ -749,8 +771,29 @@ window.__ModuleLoader__.load({
 			network: true,
 			timeout: true,
 			invalid: true,
+			model: true,
 			http: true
 		};
+
+		var ACCOUNT_CHECK_STATUSES = { ok: true, quota: true, error: true };
+
+		/**
+		 * Normalize one live quota-check result. A malformed entry is dropped
+		 * (the account simply has no check line), never rendered as a verdict.
+		 */
+		function readAccountCheck(payload) {
+			if (payload === null || typeof payload !== "object") return null;
+			if (typeof payload.status !== "string" || !hasOwnKey(ACCOUNT_CHECK_STATUSES, payload.status)) return null;
+			var checkedAt = finiteNumber(payload.checkedAt);
+			if (checkedAt === null || checkedAt <= 0) return null;
+			var check = { status: payload.status, checkedAt: checkedAt };
+			if (payload.status !== "ok" && typeof payload.reason === "string" && hasOwnKey(ACCOUNT_REASONS, payload.reason)) {
+				check.reason = payload.reason;
+			}
+			var httpStatus = finiteNumber(payload.httpStatus);
+			if (httpStatus !== null && httpStatus > 0) check.httpStatus = Math.floor(httpStatus);
+			return check;
+		}
 
 		var ACCOUNT_GO_WINDOWS = { rolling: true, weekly: true, monthly: true };
 
@@ -903,6 +946,8 @@ window.__ModuleLoader__.load({
 				if (typeof raw.accountID === "string" && raw.accountID !== "") account.accountID = raw.accountID;
 				var expires = finiteNumber(raw.expires);
 				if (expires !== null && expires > 0) account.expires = expires;
+				var check = raw.check === undefined || raw.check === null ? null : readAccountCheck(raw.check);
+				if (check !== null) account.check = check;
 				accounts.push(account);
 			}
 			var stringOrNull = function (value) {
@@ -950,6 +995,28 @@ window.__ModuleLoader__.load({
 					});
 			} catch (error) {
 				console.warn(TAG + " account refresh threw:", error && error.message ? error.message : error);
+				return Promise.resolve(null);
+			}
+		}
+
+		/**
+		 * POST the explicit per-account quota check. Each usable account receives
+		 * one minimal inference request, so this call gets a longer deadline than
+		 * the read-only snapshot requests.
+		 */
+		var CHECK_TIMEOUT_MS = 60000;
+		function checkAccountsQuota() {
+			if (typeof fetch !== "function") return Promise.resolve(null);
+			try {
+				return Promise.resolve(getJSON(CHECK_URL, { method: "POST", headers: { accept: "application/json" } }, CHECK_TIMEOUT_MS))
+					.then(function (response) { return response && response.ok ? response.json() : null; })
+					.then(readAccounts)
+					.catch(function (error) {
+						console.warn(TAG + " account check failed:", error && error.message ? error.message : error);
+						return null;
+					});
+			} catch (error) {
+				console.warn(TAG + " account check threw:", error && error.message ? error.message : error);
 				return Promise.resolve(null);
 			}
 		}
@@ -1136,6 +1203,13 @@ window.__ModuleLoader__.load({
 			var accountError = accountErrorState[0];
 			var setAccountError = accountErrorState[1];
 
+			/* Live quota check: its own busy flag because it spends one tiny
+			   inference request per account and must not be confused with the
+			   read-only usage refresh. */
+			var checkBusyState = useState(false);
+			var checkBusy = checkBusyState[0];
+			var setCheckBusy = checkBusyState[1];
+
 			useEffect(function () {
 				if (scope === undefined || scope === null || typeof scope.subscribe !== "function") return undefined;
 				var unsubscribe = scope.subscribe(function () { bumpTick(function (n) { return n + 1; }); });
@@ -1200,6 +1274,20 @@ window.__ModuleLoader__.load({
 					setAccountsBusy(false);
 					if (next === null) {
 						setAccountError(t("accounts.refreshFailed"));
+						return;
+					}
+					setAccountSnapshot(next);
+				});
+			}
+
+			function checkAccounts() {
+				if (checkBusy) return;
+				setAccountError("");
+				setCheckBusy(true);
+				checkAccountsQuota().then(function (next) {
+					setCheckBusy(false);
+					if (next === null) {
+						setAccountError(t("accounts.checkFailed"));
 						return;
 					}
 					setAccountSnapshot(next);
@@ -1917,6 +2005,27 @@ window.__ModuleLoader__.load({
 				return E("p", { className: "opf-account-note" },
 					t("accounts.quotaUnavailable") + (quotaIssue !== "" ? " · " + quotaIssue : ""));
 			};
+			var accountCheckBlock = function (account) {
+				if (!account.check) return null;
+				var status = account.check.status;
+				var labelKey = status === "ok" ? "accounts.checkOk"
+					: status === "quota" ? "accounts.checkQuota" : "accounts.checkError";
+				var pillClass = status === "ok" ? "opf-probe opf-probe-ok"
+					: status === "quota" ? "opf-probe opf-probe-fail" : "opf-probe opf-probe-wait";
+				var parts = [];
+				if (status !== "ok") {
+					var issue = accountIssueText(t, account.check);
+					if (issue !== "") parts.push(issue);
+				}
+				var stamp = stampOf(account.check.checkedAt);
+				if (stamp !== "") parts.push(t("accounts.checkedAt") + " " + stamp);
+				var detail = parts.join(" · ");
+				return E("div", { className: "opf-account-check" },
+					E("span", { className: pillClass },
+						status === "ok" ? checkIcon() : status === "quota" ? crossIcon() : null,
+						E("span", null, t(labelKey))),
+					detail !== "" ? E("span", { className: "opf-account-note" }, detail) : null);
+			};
 
 			var accountsBody;
 			if (accountSnapshot === undefined) {
@@ -1956,7 +2065,8 @@ window.__ModuleLoader__.load({
 						E("div", { className: "opf-account-id" }, accountIdLine),
 						accountUsageBlock(account),
 						accountDailyBlock(account),
-						accountQuotaBlock(account)));
+						accountQuotaBlock(account),
+						accountCheckBlock(account)));
 				}
 				var autoSelected = selectedAccountId === "";
 				var autoRow = E("div", { className: "opf-account" + (autoSelected ? " opf-account-selected" : "") },
@@ -1996,12 +2106,21 @@ window.__ModuleLoader__.load({
 					E("div", null,
 						E("div", { className: "opf-subtitle" }, t("accounts.title")),
 						E("p", { className: "opf-subdesc" }, t("accounts.desc"))),
-					E("button", {
-						type: "button",
-						className: "opf-btn",
-						disabled: accountsBusy || accountSnapshot === undefined,
-						onClick: refreshAccounts
-					}, refreshIcon(), E("span", null, accountsBusy ? t("accounts.refreshing") : t("accounts.refresh")))),
+					E("div", { className: "opf-actions" },
+						E("button", {
+							type: "button",
+							className: "opf-btn" + (checkBusy ? " opf-btn-probing" : ""),
+							title: t("accounts.checkDesc"),
+							disabled: checkBusy || accountsBusy || accountSnapshot === undefined,
+							onClick: checkAccounts
+						}, checkBusy ? spinnerIcon(true) : checkIcon(),
+							E("span", null, checkBusy ? t("accounts.checking") : t("accounts.check"))),
+						E("button", {
+							type: "button",
+							className: "opf-btn",
+							disabled: accountsBusy || checkBusy || accountSnapshot === undefined,
+							onClick: refreshAccounts
+						}, refreshIcon(), E("span", null, accountsBusy ? t("accounts.refreshing") : t("accounts.refresh"))))),
 				accountsBody,
 				accountError ? E("p", { className: "opf-error" }, accountError) : null);
 
