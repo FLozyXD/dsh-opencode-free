@@ -1876,6 +1876,86 @@ test('refreshing usage POSTs to the accounts route and adopts new data or keeps 
   }
 })
 
+const CHECKED_SNAPSHOT = {
+  ...ACCOUNT_SNAPSHOT,
+  accounts: ACCOUNT_SNAPSHOT.accounts.map((account) => {
+    if (account.id === 'acct-one') {
+      return { ...account, check: { status: 'ok', checkedAt: 1760000100000 } }
+    }
+    if (account.id === 'acct-two') {
+      return {
+        ...account,
+        check: { status: 'quota', reason: 'ratelimited', httpStatus: 429, checkedAt: 1760000100000 },
+      }
+    }
+    if (account.id === 'acct-expired') {
+      return { ...account, check: { status: 'error', reason: 'expired', checkedAt: 1760000100000 } }
+    }
+    return {
+      ...account,
+      check: { status: 'error', reason: 'network', httpStatus: 503, checkedAt: 1760000100000 },
+    }
+  }),
+}
+
+test('the check button POSTs one live check and renders per-account verdicts', async () => {
+  let phase = 'ok'
+  let posts = 0
+  const routes = ({ url, method }) => {
+    if (url.endsWith('/api/account-check') && method === 'POST') {
+      posts += 1
+      if (phase === 'fail') return { ok: false, status: 503, json: async () => null }
+      return { ok: true, json: async () => CHECKED_SNAPSHOT }
+    }
+    if (url.endsWith('/api/accounts')) return { ok: true, json: async () => ACCOUNT_SNAPSHOT }
+    return { ok: true, json: async () => SNAPSHOT }
+  }
+  const mounted = await renderCard({
+    value: { openCodeAccountId: 'acct-one' },
+    routes,
+  })
+  try {
+    let view = collect(mounted.rerender())
+    assert.ok(!view.texts.includes('额度正常'), 'no live verdict before the user asks for one')
+    const button = mounted.findButton('检查额度')
+    assert.ok(button, 'the quota check button is rendered in the account header')
+    assert.equal(button.props.disabled, false)
+
+    button.props.onClick()
+    await mounted.flush()
+    view = collect(mounted.rerender())
+    assert.equal(posts, 1)
+    assert.ok(
+      mounted.calls.some((call) => call.url.endsWith('/api/account-check') && call.method === 'POST'),
+      'the button POSTs to the account-check route',
+    )
+    assert.ok(view.texts.includes('额度正常'), 'a healthy account is labelled')
+    assert.ok(view.texts.includes('额度用尽'), 'a quota refusal is labelled')
+    assert.ok(view.texts.includes('检查失败'), 'other failures are labelled')
+    assert.ok(
+      view.classes.includes('opf-probe-ok') && view.classes.includes('opf-probe-fail') && view.classes.includes('opf-probe-wait'),
+      'ok, quota and error verdicts each get their own pill class',
+    )
+    const cards = accountCards(mounted)
+    const one = cards.find((card) => card.text.includes('one@example.com'))
+    const two = cards.find((card) => card.text.includes('two@example.com'))
+    const bad = cards.find((card) => card.text.includes('bad@example.com'))
+    assert.ok(one.text.includes('额度正常') && one.text.includes('检查于'))
+    assert.ok(two.text.includes('额度用尽') && two.text.includes('被限流 · HTTP 429'))
+    assert.ok(bad.text.includes('检查失败') && bad.text.includes('网络错误 · HTTP 503'))
+
+    phase = 'fail'
+    mounted.findButton('检查额度').props.onClick()
+    await mounted.flush()
+    view = collect(mounted.rerender())
+    assert.equal(posts, 2)
+    assert.ok(view.texts.includes('检查额度失败，保留上次结果。'))
+    assert.ok(view.texts.includes('额度正常') && view.texts.includes('额度用尽'), 'previous verdicts survive a failed check')
+  } finally {
+    mounted.dispose()
+  }
+})
+
 test('a missing configured account shows the anonymous fallback note', async () => {
   const snapshot = { ...ACCOUNT_SNAPSHOT, selectedAccountId: '', effectiveAccountId: null }
   const mounted = await renderCard({
@@ -1959,11 +2039,16 @@ test('account labels follow the English locale', async () => {
   const mounted = await renderCard({
     locale: 'en',
     value: { openCodeAccountId: 'acct-one' },
-    routes: accountRoute(ACCOUNT_SNAPSHOT),
+    routes: accountRoute(CHECKED_SNAPSHOT),
   })
   try {
     const { texts } = collect(mounted.rerender())
     assert.ok(texts.includes('OpenCode account'))
+    assert.ok(texts.includes('Check quota'))
+    assert.ok(texts.includes('Quota OK'))
+    assert.ok(texts.some((text) => text.includes('Quota exhausted')))
+    assert.ok(texts.includes('Check failed'))
+    assert.ok(texts.some((text) => text.includes('Rate limited · HTTP 429')))
     assert.ok(texts.includes('Total tokens'))
     assert.ok(texts.includes('Free tier: the upstream exposes no quota API data.'))
     assert.ok(texts.includes('In use: one@example.com · acct-one'))

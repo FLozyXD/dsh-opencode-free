@@ -727,3 +727,72 @@ test('account snapshot route is fenced, refreshed on POST, returns no tokens, an
   mounted.host.dispose()
   assert.equal(mounted.host.routes.has(path), false)
 })
+
+test('account check route spends one request per usable account, never echoes tokens, and is POST-only', async (t) => {
+  savedEnv(t, ['OPENCODE_DB_PATH', ZEN_API_KEY_ENV])
+  delete process.env[ZEN_API_KEY_ENV]
+  const dir = await tempDir(t, 'opf-account-check-route-')
+  const dbPath = join(dir, 'opencode.db')
+  createCredentialDb(dbPath, [
+    { active: 1, time_updated: 1, value: oauthValue('st_account_check_one') },
+    { active: 0, time_updated: 2, value: oauthValue('st_account_check_expired', { expires: Date.now() - 1000 }) },
+  ])
+  const mounted = await mount(t, { dbPath, config: {} })
+  const inference = []
+  const usageCsv =
+    'day,user_type,user_id,user_name,provider,model,requests,input_tokens,output_tokens,' +
+    'cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,cost_micro_cents,cost_usd\r\n' +
+    '2026-12-18,user,id,Name,opencode,model,4,100,50,10,1,2,0,0.0025\r\n'
+  const okSse = [
+    'data: {"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}]}',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+    'data: [DONE]',
+    '',
+  ].join('\n\n')
+  globalThis.fetch = async (url, init = {}) => {
+    const target = String(url)
+    const headers = init.headers ?? {}
+    if (target.includes('/inference/openai/v1/')) {
+      inference.push({
+        url: target,
+        authorization: new Headers(headers).get('authorization') ?? '',
+        body: JSON.parse(init.body),
+      })
+      return new Response(okSse, { headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    if (target.includes('/usage/export')) return plainResponse(200, usageCsv)
+    if (target.endsWith('/current-budgets')) return plainResponse(200, '[]')
+    if (target.endsWith('/zen/go/v1/usage')) return plainResponse(403, '{}')
+    return plainResponse(500, '')
+  }
+
+  const path = '/dsh-opencode-free/api/account-check'
+  const checked = await callRoute(mounted.host, path, 'POST')
+  assert.equal(checked.status, 200)
+  assert.equal(inference.length, 1, 'the expired account never reaches the wire')
+  assert.equal(inference[0].body.max_tokens, 16)
+  assert.match(inference[0].authorization, /st_account_check_one/)
+  assert.ok(!JSON.stringify(checked.body).includes('st_account_check'), 'tokens never reach the response')
+  assert.ok(!JSON.stringify(checked.body).includes('rt_fixture'))
+  const byId = Object.fromEntries(checked.body.accounts.map((row) => [row.id, row]))
+  assert.equal(byId['1'].check.status, 'ok')
+  assert.equal(byId['2'].check.status, 'error')
+  assert.equal(byId['2'].check.reason, 'expired')
+  assert.equal(byId['2'].usable, false)
+
+  const wrongMethod = await callRoute(mounted.host, path, 'GET')
+  assert.equal(wrongMethod.status, 405)
+  assert.equal(inference.length, 1, 'a wrong method spends nothing')
+
+  const cross = await callRoute(mounted.host, path, 'POST', {
+    host: '127.0.0.1:3080',
+    origin: 'http://evil.example',
+  })
+  assert.equal(cross.status, 403)
+  assert.equal(cross.body.reason, 'cross-origin')
+  assert.equal(inference.length, 1)
+
+  assert.equal(mounted.host.routes.has(path), true)
+  mounted.host.dispose()
+  assert.equal(mounted.host.routes.has(path), false)
+})

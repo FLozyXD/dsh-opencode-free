@@ -1057,6 +1057,18 @@ const PROBE_PROMPT = "hi";
  */
 export const PROBE_MAX_TOKENS = 1024;
 /**
+ * Output ceiling for the per-account quota check.
+ *
+ * The check is not asking whether a model can reason: it only needs to know
+ * whether the account's token gets a non-error answer or a quota/credential
+ * refusal. 16 is the smallest ceiling this project has verified to reach the
+ * wire (see the A/B note above); a healthy reasoning model may spend it on
+ * thinking without emitting text, which still counts as an answer because the
+ * HTTP status is 2xx. One check therefore spends one tiny request per usable
+ * account and never retries on the other channel.
+ */
+export const ACCOUNT_CHECK_MAX_TOKENS = 16;
+/**
  * Same per-model ceiling as scripts/test-live.mjs, and the same 15s 9router's
  * per-model test uses. The round is sequential over the whole catalogue, so the
  * per-model ceiling is the round's worst case multiplied: 30s here was up to
@@ -1563,6 +1575,56 @@ export async function probeModel(model: Model<Api>, deps: ProbeDeps): Promise<Pr
       http: 0,
     }
   );
+}
+
+/** What one account check learned, in the account panel's vocabulary. */
+export interface AccountAccessCheck {
+  readonly status: "ok" | "quota" | "error";
+  readonly reason?:
+    | "ratelimited"
+    | "unauthorized"
+    | "forbidden"
+    | "timeout"
+    | "network"
+    | "model"
+    | "http";
+  readonly httpStatus?: number;
+}
+
+/**
+ * Check one account credential with a single minimal inference request.
+ *
+ * Unlike {@link probeModel} this never tries a second channel: the question is
+ * about the ACCOUNT, not the model, and a channel fallback would spend the same
+ * account's quota twice for the same answer. A model-routing failure is
+ * reported as `error` / `model` because it says nothing about the account.
+ *
+ * A 2xx response without parsed content still counts as `ok`: the request was
+ * admitted and answered, which is exactly what the quota question needs. A
+ * 429 is reported as `quota` (the upstream does not separate quota exhaustion
+ * from a rate limit), and credential refusals are kept distinct from it.
+ */
+export async function checkAccountAccess(
+  model: Model<Api>,
+  deps: Omit<ProbeDeps, "maxTokens">,
+): Promise<AccountAccessCheck> {
+  const outcome = await probeOnce(model, { ...deps, maxTokens: ACCOUNT_CHECK_MAX_TOKENS });
+  if (outcome.kind === "ok") return { status: "ok" };
+  const http = Number.isFinite(outcome.http) && outcome.http > 0 ? outcome.http : undefined;
+  const withHttp = (base: AccountAccessCheck): AccountAccessCheck =>
+    http === undefined ? base : { ...base, httpStatus: http };
+  if (outcome.kind === "dead") return withHttp({ status: "error", reason: "model" });
+  if (outcome.code === "quota-exhausted" || outcome.code === "unresolved-429" || http === 429) {
+    return { status: "quota", reason: "ratelimited", httpStatus: http ?? 429 };
+  }
+  if (outcome.code === "bad-key" || http === 401) return withHttp({ status: "error", reason: "unauthorized" });
+  if (outcome.code === "timeout") return withHttp({ status: "error", reason: "timeout" });
+  if (outcome.code === "transport") return { status: "error", reason: "network" };
+  if (outcome.code === "anon-gated" || http === 403) return withHttp({ status: "error", reason: "forbidden" });
+  // A 2xx with no parsed content is an answer, not a failure: reasoning models
+  // can spend the whole ceiling on thinking and still return HTTP 200.
+  if (http !== undefined && http >= 200 && http < 300) return { status: "ok" };
+  return withHttp({ status: "error", reason: "http" });
 }
 
 /**

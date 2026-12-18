@@ -35,7 +35,9 @@ key.
   accounts read-only, selects one in plugin configuration without touching the
   OpenCode database, and shows per-account daily usage (today since ~03:00 MSK)
   and 30-day token usage plus budget/Go quota meters when upstream exposes them;
-  free-tier quota has no API and is labeled accordingly.
+  free-tier quota has no API and is labeled accordingly. **Check quota** sends
+  one minimal request per usable account to show which accounts still answer
+  and which report quota exhaustion.
 - **Native in DSH.** Models appear under **OpenCode Zen Free** with streaming,
   reasoning, tool calls, usage, and cancellation.
 - **Availability checks.** The detail page shows probe results and latency. Quota
@@ -116,7 +118,13 @@ daily usage (today from 00:00 UTC, about 03:00 MSK; the exact free-tier reset is
 not exposed) and 30-day token usage from OpenCode Console and, when available,
 quota meters. Both come from the same usage export. The account data is cached
 for 5 minutes and the **Refresh usage** button fetches it again; free-tier
-accounts have no upstream quota API and show a no-quota-data note.
+accounts have no upstream quota API and show a no-quota-data note. **Check
+quota** asks the inference endpoint directly: it sends exactly one minimal
+request per usable account (16 output tokens, no retry or channel fallback) and
+labels each account **Quota OK**, **Quota exhausted**, or **Check failed** with
+a reason. It spends inference quota only when pressed; opening or refreshing
+the panel never does, and the last per-account verdict and check time stay
+visible with later usage refreshes.
 
 On the plugin detail page, enable or hide models and use **Probe now** to check
 availability. Reading the model list also triggers a check once per local day.
@@ -207,7 +215,10 @@ Compaction is a separate request.
   only to `opencode.ai` Console/Go usage endpoints. Aggregated non-secret daily
   and 30-day results are cached for 5 minutes; no access/refresh token or raw
   upstream body is returned to the browser. Token renewal stays with OpenCode,
-  and expired tokens are skipped.
+  and expired tokens are skipped. The **Check quota** button additionally sends
+  one minimal inference request per usable account with that account's token to
+  the inference endpoint, only when pressed; only the verdict, allowlisted
+  reason and HTTP status are kept and returned, never a token or raw body.
 - **Debug privacy:** `DSH_OPENCODE_FREE_DEBUG=1` enables diagnostics. Logs name
   the credential kind (`anonymous` or `key`) and never any part of it. Upstream
   refusals contribute only the status, gate marker and error code, not their

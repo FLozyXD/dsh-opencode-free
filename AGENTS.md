@@ -18,6 +18,23 @@ Use this guide when a user asks an Agent to install, update, verify, or remove
   them from a clone. `scripts/reverify.sh` sends real requests against the shared
   anonymous bucket, so run it only when the user has asked for a live check.
 
+## Git workflow
+
+Use this workflow when changing the repository; installation requests do not
+need it.
+
+- `main` is the mainline. Keep it releasable and do not commit feature work
+  directly to it.
+- Start each feature, fix or documentation change on its own branch from
+  `main` (`feat/...`, `fix/...`, `docs/...`), commit in logical chunks with
+  focused messages, and push the branch.
+- Keep unrelated changes out of the branch. Run the checks relevant to the
+  change before committing; if the full suite has pre-existing or
+  environment-only failures, report them separately rather than folding them
+  into the change.
+- Merge the branch back into `main` after it passes and push `main`. `origin`
+  is the fork remote; push there unless the user names another remote.
+
 ## Detect the installation
 
 This plugin release supports only DeepSeek Harness `0.3.0-rc.2`. Run

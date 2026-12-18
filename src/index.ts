@@ -32,6 +32,7 @@ import {
   builtinFreeModels,
   builtinKnownApis,
   catalogTemplate,
+  checkAccountAccess,
   patchCompatDirectTransport,
   patchGlobalFetchForZen,
   patchNodeHttpForZen,
@@ -86,6 +87,7 @@ const CATALOG_ROUTE = "/dsh-opencode-free/api/catalog";
 const REFRESH_ROUTE = "/dsh-opencode-free/api/refresh";
 const PROBE_ROUTE = "/dsh-opencode-free/api/probe";
 const ACCOUNTS_ROUTE = "/dsh-opencode-free/api/accounts";
+const ACCOUNT_CHECK_ROUTE = "/dsh-opencode-free/api/account-check";
 
 /** Plugin configuration: the optional Zen key and automatic local-account fallback. */
 export interface Config {
@@ -302,17 +304,45 @@ function registerAccountRoutes(
             .then((snapshot) => sendJson(res, 200, snapshot))
             .catch(() => sendJson(res, 500, { error: "account snapshot failed" }));
         };
-        const dispose = wctx.webServer.register({
-          kind: "prefix",
-          path: ACCOUNTS_ROUTE,
-          handler: accountsHandler,
-        });
+        const checkHandler: RouteHandler = (req, res) => {
+          if ((req.method ?? "GET").toUpperCase() !== "POST") {
+            sendJson(res, 405, { error: "method not allowed" });
+            return;
+          }
+          if (!sameOrigin(req)) {
+            sendJson(res, 403, { error: "forbidden", reason: "cross-origin" });
+            return;
+          }
+          const state = stateOf();
+          service
+            .checkQuota({
+              selectedAccountId: state.selectedAccountId,
+              useOpenCodeAccount: state.useOpenCodeAccount,
+              apiKeyActive: state.apiKeyActive,
+            })
+            .then((snapshot) => sendJson(res, 200, snapshot))
+            .catch(() => sendJson(res, 500, { error: "account check failed" }));
+        };
+        const disposers = [
+          wctx.webServer.register({
+            kind: "prefix",
+            path: ACCOUNTS_ROUTE,
+            handler: accountsHandler,
+          }),
+          wctx.webServer.register({
+            kind: "prefix",
+            path: ACCOUNT_CHECK_ROUTE,
+            handler: checkHandler,
+          }),
+        ];
         wctx.effect(
           () => () => {
-            try {
-              dispose();
-            } catch {
-              // Best effort: another instance already released the route.
+            for (const dispose of disposers) {
+              try {
+                dispose();
+              } catch {
+                // Best effort: another instance already released the route.
+              }
             }
           },
           "opencode-free: account routes",
@@ -497,7 +527,19 @@ export function apply(ctx: HostContext, config?: Config): void {
       }),
   });
   registerCatalogRoutes(ctx, catalog);
-  registerAccountRoutes(ctx, createOpenCodeAccountService(), () => ({
+  const accountService = createOpenCodeAccountService({
+    checkAccount: async (account) => {
+      // One model for every account so the answers compare like for like. The
+      // catalogue's effective list already excludes models a probe judged dead.
+      const model = catalog.effectiveModels()[0] ?? template ?? builtinFreeModels()[0];
+      if (model === undefined) return { status: "error", reason: "model" };
+      return await checkAccountAccess(model, {
+        provider: provider as unknown as ProbeStreamer,
+        apiKey: account.access,
+      });
+    },
+  });
+  registerAccountRoutes(ctx, accountService, () => ({
     selectedAccountId: selectedAccountId(),
     useOpenCodeAccount,
     apiKeyActive: hasApiKey(),
