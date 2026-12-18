@@ -8,6 +8,7 @@ const FUTURE = NOW + 60 * 60 * 1000
 const USAGE_URL = `https://opencode.ai/console/api/v2/usage/export?range=${OPENCODE_USAGE_RANGE}`
 const BUDGETS_URL = 'https://opencode.ai/console/api/policies/current-budgets'
 const GO_URL = 'https://opencode.ai/zen/go/v1/usage'
+const TRACE_URL = 'https://opencode.ai/cdn-cgi/trace'
 
 const OK_CSV =
   'day,user_type,user_id,user_name,provider,model,requests,input_tokens,output_tokens,' +
@@ -40,12 +41,13 @@ function usageFetch(url) {
   throw new Error(`unexpected URL ${target}`)
 }
 
-function serviceWith(records, checkAccount) {
+function serviceWith(records, checkAccount, trace = () => response(404, 'not found')) {
   const fetchCalls = []
   const readCalls = []
   const service = createOpenCodeAccountService({
     fetchImpl: async (url, init) => {
       fetchCalls.push({ url: String(url), init })
+      if (String(url) === TRACE_URL) return trace(init)
       return usageFetch(url)
     },
     now: () => NOW,
@@ -98,12 +100,65 @@ test('checkQuota probes each usable account once and keeps unusable accounts out
   })
   assert.deepEqual(byId['acct-expired'].check, { status: 'error', reason: 'expired', checkedAt: NOW })
   assert.ok(!JSON.stringify(snapshot).includes('st_secret'), 'tokens never reach the snapshot')
-  assert.equal(ctx.fetchCalls.length, 6, 'usage datasets are loaded once and then served from cache')
+  assert.equal(ctx.fetchCalls.length, 7, 'one trace lookup plus usage datasets loaded once and served from cache')
   assert.equal(ctx.readCalls.at(-1), undefined, 'checkQuota reads the account rows fresh')
 
   const again = await ctx.service.snapshot()
   assert.deepEqual(again.accounts[0].check, { status: 'ok', checkedAt: NOW }, 'the last check rides on later reads')
-  assert.equal(ctx.fetchCalls.length, 6)
+  assert.equal(ctx.fetchCalls.length, 7)
+})
+
+test('checkQuota attaches one validated egress IP to usable checks and updates it on the next run', async () => {
+  let traceIp = '198.51.100.23'
+  const records = {
+    accounts: [
+      account(),
+      account({ id: 'acct-b', active: false, access: 'st_secret_b' }),
+      account({ id: 'acct-expired', active: false, access: 'st_secret_expired', expires: NOW - 1000 }),
+    ],
+  }
+  const ctx = serviceWith(
+    records,
+    async () => ({ status: 'ok' }),
+    () => response(200, `fl=test\nh=opencode.ai\nip=${traceIp}\nts=1\n`),
+  )
+  const first = await ctx.service.checkQuota()
+  const firstTrace = ctx.fetchCalls.filter((call) => call.url === TRACE_URL)
+  assert.equal(firstTrace.length, 1, 'the address is looked up once per run, not once per account')
+  assert.equal(new Headers(firstTrace[0].init.headers).get('authorization'), null, 'no credential reaches the trace endpoint')
+  const firstById = Object.fromEntries(first.accounts.map((row) => [row.id, row]))
+  assert.equal(firstById['acct-a'].check.ip, '198.51.100.23')
+  assert.equal(firstById['acct-b'].check.ip, '198.51.100.23')
+  assert.equal('ip' in firstById['acct-expired'].check, false, 'a local expired verdict never claims a probed IP')
+  assert.equal(JSON.stringify(first).includes('st_secret'), false)
+
+  traceIp = '2001:db8::77'
+  const second = await ctx.service.checkQuota()
+  assert.equal(ctx.fetchCalls.filter((call) => call.url === TRACE_URL).length, 2)
+  const secondById = Object.fromEntries(second.accounts.map((row) => [row.id, row]))
+  assert.equal(secondById['acct-a'].check.ip, '2001:db8::77', 'a VPN change is reflected by the next check')
+  assert.equal(firstById['acct-a'].check.ip, '198.51.100.23', 'the previous result keeps the IP it was checked with')
+})
+
+test('a failed, malformed or oversized trace lookup omits the IP without changing the verdict', async () => {
+  const traces = [
+    () => response(503, 'unavailable'),
+    () => response(200, 'fl=test\nip=not-an-ip\n'),
+    () => response(200, `ip=${'1'.repeat(20_000)}\n`),
+    () => {
+      throw new Error('trace offline')
+    },
+  ]
+  for (const trace of traces) {
+    const ctx = serviceWith({ accounts: [account()] }, async () => ({ status: 'quota', reason: 'ratelimited', httpStatus: 429 }), trace)
+    const snapshot = await ctx.service.checkQuota()
+    assert.deepEqual(snapshot.accounts[0].check, {
+      status: 'quota',
+      reason: 'ratelimited',
+      httpStatus: 429,
+      checkedAt: NOW,
+    })
+  }
 })
 
 test('concurrent checkQuota calls share a single run, so a double click costs one request per account', async () => {

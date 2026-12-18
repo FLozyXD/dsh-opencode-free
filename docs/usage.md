@@ -159,13 +159,22 @@ no channel fallback and no retry — and labels each account:
 
 Expired and unusable accounts are reported locally and send nothing. Checking
 spends inference quota only when the button is pressed; opening the panel or
-refreshing usage never does. Results stay in memory with a check time, ride
-along with later usage refreshes, and are dropped when the account leaves the
-local database. Checks run in parallel; a second click while a check is still
-running shares the same run. The check uses the first visible model in the
-effective catalogue (falling back to the first effective model when every one
-is hidden), so a model routing refusal is reported as `model`, not as a quota
-verdict.
+refreshing usage never does. Results stay in memory with a check time and, when
+available, the egress IP; they ride along with later usage refreshes, and are
+dropped when the account leaves the local database. Checks run in parallel; a
+second click while a check is still running shares the same run. The check uses
+the first visible model in the effective catalogue (falling back to the first
+effective model when every one is hidden), so a model routing refusal is
+reported as `model`, not as a quota verdict.
+
+Each run with at least one usable account asks
+`https://opencode.ai/cdn-cgi/trace` once for the public egress IP seen on the
+path to `opencode.ai`. That request carries no account credentials and is not
+an inference request. The address is shown as `IP <address>` on accounts that
+actually sent a check; expired and unusable accounts show none. The lookup is
+best effort: if it fails or returns no valid address, the IP is omitted and the
+quota verdict is unchanged. After switching a VPN or proxy, press the check
+again; old results keep the IP they were checked from.
 
 Account selection, usage values and quota values are plugin configuration and
 cache only; no credentials are written to the panel or logs.
