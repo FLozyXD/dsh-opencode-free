@@ -42,6 +42,21 @@ export interface OpenCodeAccountUsage {
   readonly costUsd?: number;
 }
 
+/** Today's part of the usage export, starting at 00:00 UTC (~03:00 MSK). */
+export interface OpenCodeAccountDailyUsage {
+  readonly status: "ok" | "unavailable";
+  readonly day: string;
+  readonly reason?: OpenCodeAccountIssueReason;
+  readonly httpStatus?: number;
+  readonly requests?: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cacheReadTokens?: number;
+  readonly cacheWriteTokens?: number;
+  readonly totalTokens?: number;
+  readonly costUsd?: number;
+}
+
 export interface OpenCodeBudgetMeter {
   readonly kind: "budget";
   readonly ruleID?: string;
@@ -77,6 +92,7 @@ export interface OpenCodeAccountUsageInfo {
   readonly expired: boolean;
   readonly usable: boolean;
   readonly usage: OpenCodeAccountUsage;
+  readonly daily: OpenCodeAccountDailyUsage;
   readonly quota: OpenCodeAccountQuota;
 }
 
@@ -120,8 +136,12 @@ type CallResult =
   | { readonly ok: true; readonly status: number; readonly text: string }
   | { readonly ok: false; readonly reason: OpenCodeAccountIssueReason; readonly httpStatus?: number };
 
-interface Dataset {
+interface UsageDataset {
   readonly usage: OpenCodeAccountUsage;
+  readonly daily: OpenCodeAccountDailyUsage;
+}
+
+interface Dataset extends UsageDataset {
   readonly quota: OpenCodeAccountQuota;
 }
 
@@ -246,9 +266,36 @@ function unavailableUsage(reason: OpenCodeAccountIssueReason, httpStatus?: numbe
   };
 }
 
-function parseUsageCsv(text: string): OpenCodeAccountUsage {
+function utcDay(now: number): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+function unavailableDaily(
+  reason: OpenCodeAccountIssueReason,
+  now: number,
+  httpStatus?: number,
+): OpenCodeAccountDailyUsage {
+  return {
+    status: "unavailable",
+    day: utcDay(now),
+    reason,
+    ...(httpStatus === undefined ? {} : { httpStatus }),
+  };
+}
+
+function invalidUsageDataset(now: number): UsageDataset {
+  return { usage: unavailableUsage("invalid"), daily: unavailableDaily("invalid", now) };
+}
+
+function validDay(day: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const parsed = new Date(`${day}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
+}
+
+function parseUsageCsv(text: string, now: number): UsageDataset {
   const rows = parseCsv(text);
-  if (rows === undefined || rows.length === 0) return unavailableUsage("invalid");
+  if (rows === undefined || rows.length === 0) return invalidUsageDataset(now);
   const header = rows[0].map((cell) => cell.trim().toLowerCase());
   const columns = [
     "requests",
@@ -261,6 +308,8 @@ function parseUsageCsv(text: string): OpenCodeAccountUsage {
   ] as const;
   const index = new Map<string, number>();
   for (let i = 0; i < header.length; i++) index.set(header[i], i);
+  const dayCol = index.get("day");
+  if (dayCol === undefined) return invalidUsageDataset(now);
   const at: Record<(typeof columns)[number], number> = {
     requests: -1,
     input_tokens: -1,
@@ -272,9 +321,10 @@ function parseUsageCsv(text: string): OpenCodeAccountUsage {
   };
   for (const name of columns) {
     const found = index.get(name);
-    if (found === undefined) return unavailableUsage("invalid");
+    if (found === undefined) return invalidUsageDataset(now);
     at[name] = found;
   }
+  const today = utcDay(now);
   let requests = 0;
   let inputTokens = 0;
   let outputTokens = 0;
@@ -282,8 +332,25 @@ function parseUsageCsv(text: string): OpenCodeAccountUsage {
   let cacheWrite5m = 0;
   let cacheWrite1h = 0;
   let costUsd = 0;
+  let dailyRequests = 0;
+  let dailyInput = 0;
+  let dailyOutput = 0;
+  let dailyRead = 0;
+  let daily5m = 0;
+  let daily1h = 0;
+  let dailyCost = 0;
   for (let r = 1; r < rows.length; r++) {
     const cells = rows[r];
+    const dayCell = (cells[dayCol] ?? "").trim();
+    let rowDay: string;
+    if (/^\d{4}-\d{2}-\d{2}/.test(dayCell)) {
+      rowDay = dayCell.slice(0, 10);
+    } else {
+      const parsed = Date.parse(dayCell);
+      if (!Number.isFinite(parsed)) return invalidUsageDataset(now);
+      rowDay = utcDay(parsed);
+    }
+    if (!validDay(rowDay)) return invalidUsageDataset(now);
     const pick = (name: (typeof columns)[number]): number | undefined => {
       const col = at[name];
       return col < 0 || col >= cells.length ? undefined : sumColumn([cells[col]]);
@@ -306,7 +373,7 @@ function parseUsageCsv(text: string): OpenCodeAccountUsage {
       values.cacheWrite1h === undefined ||
       values.costUsd === undefined
     ) {
-      return unavailableUsage("invalid");
+      return invalidUsageDataset(now);
     }
     requests += values.requests;
     inputTokens += values.inputTokens;
@@ -315,18 +382,41 @@ function parseUsageCsv(text: string): OpenCodeAccountUsage {
     cacheWrite5m += values.cacheWrite5m;
     cacheWrite1h += values.cacheWrite1h;
     costUsd += values.costUsd;
+    if (rowDay === today) {
+      dailyRequests += values.requests;
+      dailyInput += values.inputTokens;
+      dailyOutput += values.outputTokens;
+      dailyRead += values.cacheReadTokens;
+      daily5m += values.cacheWrite5m;
+      daily1h += values.cacheWrite1h;
+      dailyCost += values.costUsd;
+    }
   }
   const cacheWriteTokens = cacheWrite5m + cacheWrite1h;
+  const dailyCacheWrite = daily5m + daily1h;
   return {
-    status: "ok",
-    range: OPENCODE_USAGE_RANGE,
-    requests: Math.round(requests),
-    inputTokens: Math.round(inputTokens),
-    outputTokens: Math.round(outputTokens),
-    cacheReadTokens: Math.round(cacheReadTokens),
-    cacheWriteTokens: Math.round(cacheWriteTokens),
-    totalTokens: Math.round(inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens),
-    costUsd: Math.round(costUsd * 1_000_000) / 1_000_000,
+    usage: {
+      status: "ok",
+      range: OPENCODE_USAGE_RANGE,
+      requests: Math.round(requests),
+      inputTokens: Math.round(inputTokens),
+      outputTokens: Math.round(outputTokens),
+      cacheReadTokens: Math.round(cacheReadTokens),
+      cacheWriteTokens: Math.round(cacheWriteTokens),
+      totalTokens: Math.round(inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens),
+      costUsd: Math.round(costUsd * 1_000_000) / 1_000_000,
+    },
+    daily: {
+      status: "ok",
+      day: today,
+      requests: Math.round(dailyRequests),
+      inputTokens: Math.round(dailyInput),
+      outputTokens: Math.round(dailyOutput),
+      cacheReadTokens: Math.round(dailyRead),
+      cacheWriteTokens: Math.round(dailyCacheWrite),
+      totalTokens: Math.round(dailyInput + dailyOutput + dailyRead + dailyCacheWrite),
+      costUsd: Math.round(dailyCost * 1_000_000) / 1_000_000,
+    },
   };
 }
 
@@ -341,16 +431,22 @@ function parseJson(text: string): unknown {
 function fetchUsage(
   fetchImpl: UsageFetch,
   account: OpenCodeAccountRecord,
+  now: number,
   timeoutMs: number,
-): Promise<OpenCodeAccountUsage> {
+): Promise<UsageDataset> {
   return callText(
     fetchImpl,
     USAGE_URL,
     { accept: "text/csv", authorization: `Bearer ${account.access}` },
     timeoutMs,
   ).then((result) => {
-    if (!result.ok) return unavailableUsage(result.reason, result.httpStatus);
-    return parseUsageCsv(result.text);
+    if (!result.ok) {
+      return {
+        usage: unavailableUsage(result.reason, result.httpStatus),
+        daily: unavailableDaily(result.reason, now, result.httpStatus),
+      };
+    }
+    return parseUsageCsv(result.text, now);
   });
 }
 
@@ -500,15 +596,20 @@ function datasetFor(
     const reason: OpenCodeAccountIssueReason = isOpenCodeAccountExpired(account.expires, now) ? "expired" : "unusable";
     return Promise.resolve({
       usage: unavailableUsage(reason),
+      daily: unavailableDaily(reason, now),
       quota: { status: "unavailable", meters: [], reason },
     });
   }
-  return Promise.all([fetchUsage(fetchImpl, account, timeoutMs), fetchQuota(fetchImpl, account, timeoutMs)]).then(
-    ([usage, quota]) => ({ usage, quota }),
-  );
+  return Promise.all([
+    fetchUsage(fetchImpl, account, now, timeoutMs),
+    fetchQuota(fetchImpl, account, timeoutMs),
+  ]).then(([usage, quota]) => ({ ...usage, quota }));
 }
 
-function summaryOf(account: OpenCodeAccountRecord, now: number): Omit<OpenCodeAccountUsageInfo, "usage" | "quota"> {
+function summaryOf(
+  account: OpenCodeAccountRecord,
+  now: number,
+): Omit<OpenCodeAccountUsageInfo, "usage" | "daily" | "quota"> {
   return {
     id: account.id,
     active: account.active,
@@ -569,6 +670,7 @@ export function createOpenCodeAccountService(deps: OpenCodeAccountUsageDeps = {}
       const accounts: OpenCodeAccountUsageInfo[] = records.map((record, index) => ({
         ...summaryOf(record, at),
         usage: (datasets[index] as Dataset).usage,
+        daily: (datasets[index] as Dataset).daily,
         quota: (datasets[index] as Dataset).quota,
       }));
       const selectedAccountId = typeof options.selectedAccountId === "string" ? options.selectedAccountId.trim() : "";

@@ -123,9 +123,13 @@ another account.
 
 The same section shows per-account activity and quota:
 
-- **Usage** is the last 30 days from OpenCode Console's usage export API
+- **Usage** comes from OpenCode Console's usage export API
   (`/console/api/v2/usage/export?range=30d`): requests, input, output, cache
-  read/write and total tokens, and cost. Totals are aggregated by the plugin.
+  read/write and total tokens, and cost. Totals are aggregated by the plugin for
+  the last 30 days and separately for today. **Today** means the current UTC day
+  (it starts at 00:00 UTC, about 03:00 Moscow time); the API does not expose an
+  exact free-tier quota reset, so treat that boundary as approximate. Today's
+  rows come from the same export with no extra request.
 - **Quota** meters appear only when the upstream Console reports a budget policy
   or a Go usage meter for that account (rolling, weekly, monthly percent and
   reset time). The free tier does not expose a daily free-message quota API, so

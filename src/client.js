@@ -131,6 +131,8 @@ window.__ModuleLoader__.load({
 			"accounts.effectiveLabel": "当前生效",
 			"accounts.effectiveNone": "未使用本地账号（使用 key 或匿名 public）",
 			"accounts.selectedMissing": "所选账号不在本地数据库中，已回退为匿名（public）。",
+			"accounts.today": "今日用量（自约 03:00 MSK 起）",
+			"accounts.todayUnavailable": "今日用量不可用",
 			"accounts.usage": "近 30 天用量",
 			"accounts.tokens": "总令牌",
 			"accounts.input": "输入",
@@ -232,6 +234,8 @@ window.__ModuleLoader__.load({
 			"accounts.effectiveLabel": "In use",
 			"accounts.effectiveNone": "No local account (key or anonymous public)",
 			"accounts.selectedMissing": "The selected account is not in the local database, so requests fall back to anonymous public.",
+			"accounts.today": "Today's usage (from ~03:00 MSK)",
+			"accounts.todayUnavailable": "Today's usage is unavailable",
 			"accounts.usage": "Usage, last 30 days",
 			"accounts.tokens": "Total tokens",
 			"accounts.input": "Input",
@@ -790,6 +794,45 @@ window.__ModuleLoader__.load({
 			};
 		}
 
+		function readAccountDaily(payload) {
+			if (payload === null || typeof payload !== "object") {
+				return { status: "unavailable", day: "", reason: "invalid" };
+			}
+			var day = typeof payload.day === "string" ? payload.day : "";
+			if (payload.status !== "ok") {
+				var unavailable = { status: "unavailable", day: day };
+				if (typeof payload.reason === "string" && hasOwnKey(ACCOUNT_REASONS, payload.reason)) {
+					unavailable.reason = payload.reason;
+				}
+				var code = finiteNumber(payload.httpStatus);
+				if (code !== null && code > 0) unavailable.httpStatus = Math.floor(code);
+				return unavailable;
+			}
+			if (day === "") {
+				return { status: "unavailable", day: "", reason: "invalid" };
+			}
+			var amount = function (value) {
+				var n = finiteNumber(value);
+				return n === null || n < 0 ? 0 : n;
+			};
+			var inputTokens = amount(payload.inputTokens);
+			var outputTokens = amount(payload.outputTokens);
+			var cacheReadTokens = amount(payload.cacheReadTokens);
+			var cacheWriteTokens = amount(payload.cacheWriteTokens);
+			var total = finiteNumber(payload.totalTokens);
+			return {
+				status: "ok",
+				day: day,
+				requests: amount(payload.requests),
+				inputTokens: inputTokens,
+				outputTokens: outputTokens,
+				cacheReadTokens: cacheReadTokens,
+				cacheWriteTokens: cacheWriteTokens,
+				totalTokens: total === null || total < 0 ? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens : total,
+				costUsd: amount(payload.costUsd)
+			};
+		}
+
 		function readAccountQuota(payload) {
 			if (payload === null || typeof payload !== "object") {
 				return { status: "unavailable", meters: [], reason: "invalid" };
@@ -853,6 +896,7 @@ window.__ModuleLoader__.load({
 					expired: raw.expired === true,
 					usable: raw.usable === true,
 					usage: readAccountUsage(raw.usage),
+					daily: raw.daily === undefined ? null : readAccountDaily(raw.daily),
 					quota: readAccountQuota(raw.quota)
 				};
 				if (typeof raw.email === "string" && raw.email !== "") account.email = raw.email;
@@ -1815,6 +1859,24 @@ window.__ModuleLoader__.load({
 						stat(t("accounts.requests"), formatCount(account.usage.requests)),
 						stat(t("accounts.cost"), formatUsd(account.usage.costUsd))));
 			};
+			var accountDailyBlock = function (account) {
+				if (!account.daily) return null;
+				if (account.daily.status !== "ok") {
+					var dailyIssue = accountIssueText(t, account.daily);
+					return E("p", { className: "opf-account-note" },
+						t("accounts.todayUnavailable") + (dailyIssue !== "" ? " · " + dailyIssue : ""));
+				}
+				return E("div", { className: "opf-usage opf-usage-daily" },
+					E("span", { className: "opf-usage-title" }, t("accounts.today")),
+					E("div", { className: "opf-usage-grid" },
+						stat(t("accounts.tokens"), formatCount(account.daily.totalTokens)),
+						stat(t("accounts.input"), formatCount(account.daily.inputTokens)),
+						stat(t("accounts.output"), formatCount(account.daily.outputTokens)),
+						stat(t("accounts.cacheRead"), formatCount(account.daily.cacheReadTokens)),
+						stat(t("accounts.cacheWrite"), formatCount(account.daily.cacheWriteTokens)),
+						stat(t("accounts.requests"), formatCount(account.daily.requests)),
+						stat(t("accounts.cost"), formatUsd(account.daily.costUsd))));
+			};
 			var accountQuotaBlock = function (account) {
 				if (account.quota.status === "meters" && account.quota.meters.length > 0) {
 					var meterRows = account.quota.meters.map(function (meter, index) {
@@ -1893,6 +1955,7 @@ window.__ModuleLoader__.load({
 							E.apply(null, ["span", { className: "opf-account-badges" }].concat(badges))),
 						E("div", { className: "opf-account-id" }, accountIdLine),
 						accountUsageBlock(account),
+						accountDailyBlock(account),
 						accountQuotaBlock(account)));
 				}
 				var autoSelected = selectedAccountId === "";

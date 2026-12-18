@@ -1563,6 +1563,17 @@ const ACCOUNT_SNAPSHOT = {
         totalTokens: 4600,
         costUsd: 1.2345,
       },
+      daily: {
+        status: 'ok',
+        day: '2026-12-18',
+        requests: 12,
+        inputTokens: 80,
+        outputTokens: 40,
+        cacheReadTokens: 300,
+        cacheWriteTokens: 5,
+        totalTokens: 425,
+        costUsd: 0.42,
+      },
       quota: {
         status: 'meters',
         meters: [
@@ -1603,6 +1614,17 @@ const ACCOUNT_SNAPSHOT = {
         totalTokens: 30,
         costUsd: 0,
       },
+      daily: {
+        status: 'ok',
+        day: '2026-12-18',
+        requests: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        totalTokens: 0,
+        costUsd: 0,
+      },
       quota: { status: 'none', meters: [] },
     },
     {
@@ -1614,6 +1636,7 @@ const ACCOUNT_SNAPSHOT = {
       expired: true,
       usable: false,
       usage: { status: 'unavailable', range: '30d', reason: 'expired' },
+      daily: { status: 'unavailable', day: '2026-12-18', reason: 'expired' },
       quota: { status: 'unavailable', meters: [], reason: 'expired' },
     },
     {
@@ -1623,6 +1646,7 @@ const ACCOUNT_SNAPSHOT = {
       expired: false,
       usable: false,
       usage: { status: 'unavailable', range: '30d', reason: 'unauthorized', httpStatus: 401 },
+      daily: { status: 'unavailable', day: '2026-12-18', reason: 'network', httpStatus: 503 },
       quota: { status: 'unavailable', meters: [], reason: 'network', httpStatus: 503 },
     },
   ],
@@ -1690,6 +1714,18 @@ test('the account section lists local accounts with selection, usage and quota m
       assert.ok(texts.includes(stat), `usage stat ${stat} renders`)
     }
     assert.ok(texts.includes('近 30 天用量') && texts.includes('总令牌') && texts.includes('费用'))
+    assert.ok(
+      texts.includes('今日用量（自约 03:00 MSK 起）'),
+      'daily usage starts at the UTC day boundary (about 03:00 MSK)',
+    )
+    for (const stat of ['425', '80', '40', '300', '5', '12', '$0.42']) {
+      assert.ok(texts.includes(stat), `daily usage stat ${stat} renders`)
+    }
+    assert.ok(texts.includes('今日用量不可用 · 凭据已过期'), 'unavailable daily usage names the reason')
+    assert.ok(
+      texts.includes('今日用量不可用 · 网络错误 · HTTP 503'),
+      'unavailable daily usage keeps the sanitized HTTP status',
+    )
     assert.ok(texts.includes('预算 ruleA') && texts.includes('25%'), 'budget meter label and percent')
     assert.ok(texts.some((t) => t.includes('$2.5 / $10')), 'budget spent/limit detail')
     assert.ok(texts.includes('每周') && texts.includes('12.4%'), 'Go meter label and percent')

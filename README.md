@@ -9,8 +9,9 @@
 Use free [OpenCode Zen](https://opencode.ai/docs/providers) models in DeepSeek
 Harness (DSH), without installing OpenCode or running a separate server.
 Access is anonymous by default; when local OpenCode accounts are available, the
-plugin can list and select one read-only from its detail page, show their
-30-day usage and quota meters, or use an optional Zen API key.
+plugin can list and select one read-only from its detail page, show their daily
+(from ~03:00 MSK) and 30-day usage and quota meters, or use an optional Zen API
+key.
 
 > [!IMPORTANT]
 > **The anonymous path is best effort and may stop working at any time.**
@@ -32,9 +33,9 @@ plugin can list and select one read-only from its detail page, show their
   refresh keeps the last good list. Hide individual models from the detail page.
 - **Account picker and usage.** The detail page lists local OpenCode OAuth
   accounts read-only, selects one in plugin configuration without touching the
-  OpenCode database, and shows per-account 30-day token usage plus budget/Go
-  quota meters when upstream exposes them; free-tier quota has no API and is
-  labeled accordingly.
+  OpenCode database, and shows per-account daily usage (today since ~03:00 MSK)
+  and 30-day token usage plus budget/Go quota meters when upstream exposes them;
+  free-tier quota has no API and is labeled accordingly.
 - **Native in DSH.** Models appear under **OpenCode Zen Free** with streaming,
   reasoning, tool calls, usage, and cancellation.
 - **Availability checks.** The detail page shows probe results and latency. Quota
@@ -111,10 +112,11 @@ the plugin falls back to pi-ai's bundled models.
 The detail page also shows a local OpenCode account section. Picking an account
 (or **Auto**) only writes this plugin's `openCodeAccountId` setting; it never
 switches accounts in OpenCode or edits `opencode.db`. Each listed account shows
-30-day token usage from OpenCode Console and, when available, quota meters. The
-account data is cached for 5 minutes and the **Refresh usage** button fetches it
-again; free-tier accounts have no upstream quota API and show a no-quota-data
-note.
+daily usage (today from 00:00 UTC, about 03:00 MSK; the exact free-tier reset is
+not exposed) and 30-day token usage from OpenCode Console and, when available,
+quota meters. Both come from the same usage export. The account data is cached
+for 5 minutes and the **Refresh usage** button fetches it again; free-tier
+accounts have no upstream quota API and show a no-quota-data note.
 
 On the plugin detail page, enable or hide models and use **Probe now** to check
 availability. Reading the model list also triggers a check once per local day.
@@ -202,10 +204,10 @@ Compaction is a separate request.
   routes. The built-in `headless` profile does not provide it.
 - **Account usage requests:** the account panel reads local OpenCode OAuth
   metadata and tokens read-only on the host and sends the chosen account tokens
-  only to `opencode.ai` Console/Go usage endpoints. Aggregated non-secret
-  results are cached for 5 minutes; no access/refresh token or raw upstream body
-  is returned to the browser. Token renewal stays with OpenCode, and expired
-  tokens are skipped.
+  only to `opencode.ai` Console/Go usage endpoints. Aggregated non-secret daily
+  and 30-day results are cached for 5 minutes; no access/refresh token or raw
+  upstream body is returned to the browser. Token renewal stays with OpenCode,
+  and expired tokens are skipped.
 - **Debug privacy:** `DSH_OPENCODE_FREE_DEBUG=1` enables diagnostics. Logs name
   the credential kind (`anonymous` or `key`) and never any part of it. Upstream
   refusals contribute only the status, gate marker and error code, not their

@@ -8,8 +8,8 @@
 
 在 DeepSeek Harness（DSH）中使用 [OpenCode Zen](https://opencode.ai/docs/providers)
 免費模型，不必安裝 OpenCode，也不必另外架設伺服器。預設匿名使用；若本機有 OpenCode
-帳號，可從插件詳情頁列出並唯讀選取帳號、查看其 30 天用量與額度計量，也可設定選用的
-Zen API key。
+帳號，可從插件詳情頁列出並唯讀選取帳號、查看其今日（約莫斯科時間 03:00 起）與
+30 天用量及額度計量，也可設定選用的 Zen API key。
 
 > [!IMPORTANT]
 > **匿名路徑盡力而為，隨時可能失效。** Zen 文件寫明 *Free-tier chat models require OpenCode*
@@ -26,8 +26,8 @@ Zen API key。
 - **沒有內建模型清單：** 選單跟隨 Zen 官方模型清單：對話模型且所有已宣告價格皆為零。
   更新採惰性觸發，更新失敗時保留上一份可用清單。可在詳情頁隱藏個別模型。
 - **帳號選取與用量：** 詳情頁以唯讀方式列出本機 OpenCode OAuth 帳號，在插件設定中選取
-  （不寫入 OpenCode 資料庫），並顯示各帳號 30 天 token 用量；上游有回報時也顯示
-  預算／Go 額度計量，免費層沒有額度 API 時會如實標示。
+  （不寫入 OpenCode 資料庫），並顯示各帳號今日（約 03:00 MSK 起）與 30 天 token
+  用量；上游有回報時也顯示預算／Go 額度計量，免費層沒有額度 API 時會如實標示。
 - **DSH 原生整合：** 模型出現在 **OpenCode Zen Free** 下，支援串流、推理、工具呼叫、
   用量與取消請求。
 - **可用性檢查：** 詳情頁提供探測結果與延遲；額度限制與准入拒絕不會移除模型。
@@ -94,9 +94,10 @@ dsh plugin --profile web remove dsh-opencode-free
 
 詳情頁也提供本機 OpenCode 帳號區塊。選取帳號（或**自動**）只會寫入本插件的
 `openCodeAccountId` 設定，不會在 OpenCode 內切換帳號，也不會編輯 `opencode.db`。
-每個列出的帳號會顯示來自 OpenCode Console 的 30 天 token 用量，以及上游提供時的
-額度計量。帳號資料快取 5 分鐘，按**重新整理用量**可再次抓取；免費層帳號沒有上游
-額度 API，會顯示無額度資料的提示。
+每個列出的帳號會顯示今日用量（自 00:00 UTC，約 03:00 MSK 起；免費層確切重置時間
+未公開）與來自 OpenCode Console 的 30 天 token 用量，以及上游提供時的額度計量；
+兩者取自同一份用量匯出。帳號資料快取 5 分鐘，按**重新整理用量**可再次抓取；
+免費層帳號沒有上游額度 API，會顯示無額度資料的提示。
 
 在插件詳情頁啟用或隱藏模型，並按「立即探測」檢查可用性。讀取模型清單時，
 每天也會自動觸發一輪檢查。**檢查會送出真實推理請求並消耗額度**，逐一詢問已啟用
@@ -167,9 +168,9 @@ Desktop 請在目標 profile 的 `cordis.patch.yml` 設定 key，不要依賴 sh
 - **Profile 依賴：** 詳情頁路由需要 `webServer` 服務，內建的 `headless` profile
   不提供這項服務。
 - **帳號用量請求：** 帳號面板由主機唯讀讀取 OpenCode OAuth 中介資料與權杖，只會把所選
-  帳號的權杖送往 `opencode.ai` 的 Console／Go 用量端點，並快取 5 分鐘的加總非機密
-  結果；不會把 access／refresh 權杖或上游原始內容送回瀏覽器。權杖更新由 OpenCode 負責，
-  過期權杖會略過。
+  帳號的權杖送往 `opencode.ai` 的 Console／Go 用量端點，並快取 5 分鐘的今日與 30 天
+  加總非機密結果；不會把 access／refresh 權杖或上游原始內容送回瀏覽器。權杖更新由
+  OpenCode 負責，過期權杖會略過。
 - **除錯隱私：** `DSH_OPENCODE_FREE_DEBUG=1` 可啟用診斷。記錄只標示憑證種類
   （`anonymous` 或 `key`），不含任何片段；上游拒絕只記錄狀態、閘門標記與錯誤代碼，
   不記錄其文字。請求與 session 識別碼仍會出現，請不要公開原始記錄。

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createOpenCodeAccountService, OPENCODE_USAGE_RANGE } from '../src/opencode-account-usage.ts'
 
-const NOW = 1_800_000_000_000
+const NOW = Date.UTC(2026, 11, 18, 12)
 const FUTURE = NOW + 60 * 60 * 1000
 
 const USAGE_URL = `https://opencode.ai/console/api/v2/usage/export?range=${OPENCODE_USAGE_RANGE}`
@@ -109,6 +109,17 @@ test('usage export is aggregated and quota without budgets or Go meters reports 
           totalTokens: 1300,
           costUsd: 0.013345,
         },
+        daily: {
+          status: 'ok',
+          day: '2026-12-18',
+          requests: 2,
+          inputTokens: 100,
+          outputTokens: 50,
+          cacheReadTokens: 200,
+          cacheWriteTokens: 30,
+          totalTokens: 380,
+          costUsd: 0.012345,
+        },
         quota: { status: 'none', meters: [] },
       },
     ],
@@ -189,6 +200,12 @@ test('HTTP, network, timeout and invalid payloads reduce to allowlisted reasons 
     reason: 'unauthorized',
     httpStatus: 401,
   })
+  assert.deepEqual(snap1.accounts[0].daily, {
+    status: 'unavailable',
+    day: '2026-12-18',
+    reason: 'unauthorized',
+    httpStatus: 401,
+  })
   assert.deepEqual(snap1.accounts[0].quota, {
     status: 'unavailable',
     meters: [],
@@ -216,6 +233,11 @@ test('HTTP, network, timeout and invalid payloads reduce to allowlisted reasons 
     range: '30d',
     reason: 'timeout',
   })
+  assert.deepEqual(snap2.accounts[0].daily, {
+    status: 'unavailable',
+    day: '2026-12-18',
+    reason: 'timeout',
+  })
   assert.deepEqual(snap2.accounts[0].quota, {
     status: 'unavailable',
     meters: [],
@@ -233,6 +255,8 @@ test('HTTP, network, timeout and invalid payloads reduce to allowlisted reasons 
   )
   const snap3 = await invalid.service.snapshot()
   assert.equal(snap3.accounts[0].usage.reason, 'invalid')
+  assert.equal(snap3.accounts[0].daily.reason, 'invalid')
+  assert.equal(snap3.accounts[0].daily.day, '2026-12-18')
   assert.deepEqual(snap3.accounts[0].quota, { status: 'unavailable', meters: [], reason: 'invalid' })
 
   const httpError = serviceWith(
@@ -245,6 +269,12 @@ test('HTTP, network, timeout and invalid payloads reduce to allowlisted reasons 
   )
   const snap4 = await httpError.service.snapshot()
   assert.deepEqual(snap4.accounts[0].usage, { status: 'unavailable', range: '30d', reason: 'http', httpStatus: 500 })
+  assert.deepEqual(snap4.accounts[0].daily, {
+    status: 'unavailable',
+    day: '2026-12-18',
+    reason: 'http',
+    httpStatus: 500,
+  })
   assert.equal(snap4.accounts[0].quota.reason, 'invalid')
 })
 
@@ -263,6 +293,11 @@ test('missing orgID, expired and unusable accounts skip quota or all network cal
   assert.equal(snap2.accounts[0].expired, true)
   assert.equal(snap2.accounts[0].usable, false)
   assert.deepEqual(snap2.accounts[0].usage, { status: 'unavailable', range: '30d', reason: 'expired' })
+  assert.deepEqual(snap2.accounts[0].daily, {
+    status: 'unavailable',
+    day: '2026-12-18',
+    reason: 'expired',
+  })
   assert.deepEqual(snap2.accounts[0].quota, { status: 'unavailable', meters: [], reason: 'expired' })
   assert.equal(expiredCtx.calls.length, 0)
 
@@ -271,6 +306,8 @@ test('missing orgID, expired and unusable accounts skip quota or all network cal
   const snap3 = await unusableCtx.service.snapshot()
   assert.equal(snap3.accounts[0].usable, false)
   assert.equal(snap3.accounts[0].usage.reason, 'unusable')
+  assert.equal(snap3.accounts[0].daily.reason, 'unusable')
+  assert.equal(snap3.accounts[0].daily.day, '2026-12-18')
   assert.equal(snap3.accounts[0].quota.reason, 'unusable')
   assert.equal(unusableCtx.calls.length, 0)
 })
@@ -355,4 +392,94 @@ test('effectiveAccountId follows explicit selection with no fallback and respect
   assert.equal(expiredSelected.effectiveAccountId, null)
   const expiredActive = await serviceWith([{ ...a, expires: NOW - 1 }, b], handlers).service.snapshot()
   assert.equal(expiredActive.effectiveAccountId, null)
+})
+
+test('today usage sums only rows for the current UTC day from the same export', async () => {
+  const a = account()
+  const usage = csvResponse([
+    '2026-12-18,user,user_a,a,opencode,big-pickle,2,100,50,200,10,20,0,0.004',
+    '2026-12-18,user,user_a,a,opencode,muse,1,10,5,20,1,2,0,0.001',
+    '2026-12-17,user,user_a,a,opencode,big-pickle,9,900,450,800,90,100,0,0.01',
+  ])
+  const ctx = serviceWith([a], { usage, budgets: response(200, '[]'), go: response(403, '') })
+  const snapshot = await ctx.service.snapshot()
+  assert.deepEqual(snapshot.accounts[0].daily, {
+    status: 'ok',
+    day: '2026-12-18',
+    requests: 3,
+    inputTokens: 110,
+    outputTokens: 55,
+    cacheReadTokens: 220,
+    cacheWriteTokens: 33,
+    totalTokens: 418,
+    costUsd: 0.005,
+  })
+  assert.deepEqual(snapshot.accounts[0].usage, {
+    status: 'ok',
+    range: '30d',
+    requests: 12,
+    inputTokens: 1010,
+    outputTokens: 505,
+    cacheReadTokens: 1020,
+    cacheWriteTokens: 223,
+    totalTokens: 2758,
+    costUsd: 0.015,
+  })
+})
+
+test('today usage is zero when the export has no rows for the current UTC day', async () => {
+  const a = account()
+  const usage = csvResponse([
+    '2026-12-17,user,user_a,a,opencode,big-pickle,4,40,20,80,4,8,0,0.002',
+  ])
+  const ctx = serviceWith([a], { usage, budgets: response(200, '[]'), go: response(403, '') })
+  const snapshot = await ctx.service.snapshot()
+  assert.deepEqual(snapshot.accounts[0].daily, {
+    status: 'ok',
+    day: '2026-12-18',
+    requests: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    totalTokens: 0,
+    costUsd: 0,
+  })
+  assert.equal(snapshot.accounts[0].usage.requests, 4)
+})
+
+test('usage and today usage both refuse a missing or invalid day column or value', async () => {
+  const a = account()
+  const handlers = { budgets: response(200, '[]'), go: response(403, '') }
+  const missingDay = serviceWith(
+    [a],
+    {
+      ...handlers,
+      usage: response(
+        200,
+        'requests,input_tokens,output_tokens,cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,cost_usd\r\n1,2,3,4,5,6,0.1',
+      ),
+    },
+  )
+  const snap1 = await missingDay.service.snapshot()
+  assert.equal(snap1.accounts[0].usage.status, 'unavailable')
+  assert.equal(snap1.accounts[0].usage.reason, 'invalid')
+  assert.deepEqual(snap1.accounts[0].daily, {
+    status: 'unavailable',
+    day: '2026-12-18',
+    reason: 'invalid',
+  })
+
+  for (const badDay of ['2026-02-31', 'not-a-date']) {
+    const bad = serviceWith(
+      [a],
+      {
+        ...handlers,
+        usage: csvResponse([`${badDay},user,user_a,a,opencode,big-pickle,1,1,1,1,1,1,0,0.1`]),
+      },
+    )
+    const snapshot = await bad.service.snapshot()
+    assert.equal(snapshot.accounts[0].usage.reason, 'invalid', badDay)
+    assert.equal(snapshot.accounts[0].daily.reason, 'invalid', badDay)
+  }
 })
