@@ -6,7 +6,8 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { getCurrentSystemPrompt, normalizeContext } from '@earendil-works/pi-ai'
 import { resolveImageRequestBudget } from '@deepseek-ai/dsh-llm-pi-ai/src/image-policy.ts'
-import { Config, apply } from '../src/index.ts'
+import { cachePath, writeCacheAtomic } from '../src/catalog.ts'
+import { Config, apply, freeModels } from '../src/index.ts'
 import {
   OPENCODE_ACCOUNT_TOKEN_PREFIX,
   clearOpenCodeAccountCache,
@@ -404,11 +405,17 @@ function makeHost() {
   }
 }
 
-async function mount(t, { dbPath, config }) {
+async function mount(t, { dbPath, config, catalogModels }) {
   const home = await tempDir(t, 'opf-account-home-')
   const previousHome = process.env.DSH_HOME
   const previousFetch = globalThis.fetch
   const previousTls = process.env.DSH_OPENCODE_FREE_TLS_CIPHERS
+  if (catalogModels !== undefined) {
+    await writeCacheAtomic(cachePath({ DSH_HOME: home }), {
+      fetchedAt: Date.now(),
+      models: catalogModels,
+    })
+  }
   process.env.DSH_HOME = home
   process.env.OPENCODE_DB_PATH = dbPath
   process.env.DSH_OPENCODE_FREE_TLS_CIPHERS = 'default'
@@ -784,15 +791,84 @@ test('account check route spends one request per usable account, never echoes to
   assert.equal(wrongMethod.status, 405)
   assert.equal(inference.length, 1, 'a wrong method spends nothing')
 
+  // DSH Desktop serves its window from dsh-app://app and forwards plugin
+  // requests through Electron's main process. That forwarder strips Origin,
+  // leaving at most the shell Referer, so this is the shape the host actually
+  // sees for the panel's button.
+  const desktopReferer = await callRoute(mounted.host, path, 'POST', {
+    host: '127.0.0.1:3080',
+    referer: 'dsh-app://app/',
+  })
+  assert.equal(desktopReferer.status, 200, 'a Desktop-forwarded POST with the shell Referer is allowed')
+  assert.equal(inference.length, 2)
+
+  const desktopStripped = await callRoute(mounted.host, path, 'POST', {
+    host: '127.0.0.1:3080',
+  })
+  assert.equal(desktopStripped.status, 200, 'a Desktop-forwarded POST with no origin pair is allowed')
+  assert.equal(inference.length, 3)
+
   const cross = await callRoute(mounted.host, path, 'POST', {
     host: '127.0.0.1:3080',
     origin: 'http://evil.example',
   })
   assert.equal(cross.status, 403)
   assert.equal(cross.body.reason, 'cross-origin')
-  assert.equal(inference.length, 1)
+  assert.equal(inference.length, 3)
 
   assert.equal(mounted.host.routes.has(path), true)
   mounted.host.dispose()
   assert.equal(mounted.host.routes.has(path), false)
+})
+
+test('account check probes a visible model when the first effective model is hidden', async (t) => {
+  savedEnv(t, ['OPENCODE_DB_PATH', ZEN_API_KEY_ENV])
+  delete process.env[ZEN_API_KEY_ENV]
+  const dir = await tempDir(t, 'opf-account-check-model-')
+  const dbPath = join(dir, 'opencode.db')
+  createCredentialDb(dbPath, [
+    { active: 1, time_updated: 1, value: oauthValue('st_account_check_visible') },
+  ])
+  const free = (id) => ({
+    id,
+    type: 'chat',
+    cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+  })
+  const mounted = await mount(t, {
+    dbPath,
+    config: { hiddenModels: ['big-pickle'] },
+    catalogModels: [free('big-pickle'), free('deepseek-v4-flash-free')],
+  })
+  for (let attempt = 0; attempt < 200 && freeModels().length === 0; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  assert.equal(freeModels()[0]?.id, 'big-pickle', 'fixture ordering would pick the hidden model first')
+
+  const inference = []
+  const okSse = [
+    'data: {"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}]}',
+    'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+    'data: [DONE]',
+    '',
+  ].join('\n\n')
+  const usageCsv =
+    'day,user_type,user_id,user_name,provider,model,requests,input_tokens,output_tokens,' +
+    'cache_read_tokens,cache_write_5m_tokens,cache_write_1h_tokens,cost_micro_cents,cost_usd\r\n' +
+    '2026-12-18,user,id,Name,opencode,model,4,100,50,10,1,2,0,0.0025\r\n'
+  globalThis.fetch = async (url, init = {}) => {
+    const target = String(url)
+    if (target.includes('/inference/openai/v1/')) {
+      inference.push({ url: target, body: JSON.parse(init.body) })
+      return new Response(okSse, { headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    if (target.includes('/usage/export')) return plainResponse(200, usageCsv)
+    if (target.endsWith('/current-budgets')) return plainResponse(200, '[]')
+    if (target.endsWith('/zen/go/v1/usage')) return plainResponse(403, '{}')
+    return plainResponse(500, '')
+  }
+
+  const checked = await callRoute(mounted.host, '/dsh-opencode-free/api/account-check', 'POST')
+  assert.equal(checked.status, 200)
+  assert.equal(inference.length, 1)
+  assert.equal(inference[0].body.model, 'deepseek-v4-flash-free')
 })
