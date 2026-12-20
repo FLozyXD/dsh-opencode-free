@@ -68,6 +68,7 @@ window.__ModuleLoader__.load({
 			"row.hidden": "已隐藏",
 			"hint": "隐藏后，该模型不会出现在模型选择器中；重新打开即可恢复。",
 			"error": "写入失败",
+			"readOnly": "当前连接无法写入插件设置（例如通过 dsh-relay 的地址授权访问）。模型列表和账号用量仍可查看；隐藏模型和选择账号暂为只读。",
 			"loading": "正在读取模型目录…",
 			"loadFailed": "读取模型目录失败，宿主暂时没有回应。",
 			"notSynced": "尚未从 Zen 取得模型清单；首次刷新成功后会显示在这里。",
@@ -181,6 +182,7 @@ window.__ModuleLoader__.load({
 			"row.hidden": "Hidden",
 			"hint": "Hidden models disappear from the model picker; turn them back on to restore.",
 			"error": "Write failed",
+			"readOnly": "This connection cannot change plugin settings (for example, an address-granted dsh-relay session). The model list and account usage remain visible; hidden models and account selection are read-only.",
 			"loading": "Loading the model catalogue…",
 			"loadFailed": "Could not load the model catalogue — the host did not answer.",
 			"notSynced": "The model list has not been fetched from Zen yet; it appears here after the first successful refresh.",
@@ -1264,7 +1266,11 @@ window.__ModuleLoader__.load({
 
 			function selectAccount(id) {
 				setAccountError("");
-				if (!scope || typeof scope.set !== "function") {
+				var live = { status: "unavailable" };
+				try {
+					if (scope && typeof scope.getSnapshot === "function") live = scope.getSnapshot();
+				} catch (error_) { /* keep unavailable */ }
+				if (live.status !== "ready" || !scope || typeof scope.set !== "function") {
 					setAccountError(t("accounts.writeFailed"));
 					return;
 				}
@@ -1530,9 +1536,14 @@ window.__ModuleLoader__.load({
 				if (scope && typeof scope.getSnapshot === "function") snap = scope.getSnapshot();
 			} catch (error_) { /* keep unavailable */ }
 
-			if (snap.status !== "ready") return null;
-
-			var value = snap.value || {};
+			/* A missing or unready settings scope must not hide the panel.
+			   dsh-relay address grants are authenticated but not privileged, so
+			   settings/describe is refused and configForms never becomes ready.
+			   The model list and account snapshot come from this plugin's own
+			   routes and are still readable; only the two settings writes are
+			   unavailable, and the controls say so. */
+			var writable = snap.status === "ready" && scope !== null && scope !== undefined && typeof scope.set === "function";
+			var value = snap.status === "ready" && snap.value ? snap.value : {};
 			var stored = Array.isArray(value.hiddenModels) ? value.hiddenModels : [];
 			var hidden = {};
 			for (var i = 0; i < stored.length; i++) {
@@ -1541,7 +1552,7 @@ window.__ModuleLoader__.load({
 
 			function writeHidden(next) {
 				setError("");
-				if (!scope || typeof scope.set !== "function") {
+				if (!writable || !scope || typeof scope.set !== "function") {
 					setError(t("error"));
 					return Promise.resolve(false);
 				}
@@ -1722,6 +1733,7 @@ window.__ModuleLoader__.load({
 							E("input", {
 								type: "checkbox",
 								checked: shown,
+								disabled: !writable,
 								onChange: function () { toggle(id); }
 							}),
 							E("span", { className: "opf-track" },
@@ -1750,6 +1762,10 @@ window.__ModuleLoader__.load({
 			var untrustedNote = catalog !== undefined && catalog !== null && catalog.probeInconclusive === true
 				? E("p", { className: "opf-note" }, t("probeUntrusted"))
 				: null;
+
+			var settingsNote = writable
+				? null
+				: E("p", { className: "opf-note opf-readonly" }, t("readOnly"));
 
 			/* Entries whose price could not be read, when there are any. A count,
 			   never a row: they are excluded precisely because nothing about
@@ -2086,6 +2102,7 @@ window.__ModuleLoader__.load({
 									type: "radio",
 									name: "opf-account",
 									checked: isSelected,
+									disabled: !writable,
 									onChange: chooseAccount(account.id)
 								}),
 								E("span", { className: "opf-account-email" }, displayNameOf(account))),
@@ -2103,6 +2120,7 @@ window.__ModuleLoader__.load({
 							type: "radio",
 							name: "opf-account",
 							checked: autoSelected,
+							disabled: !writable,
 							onChange: function () { selectAccount(""); }
 						}),
 						E("span", { className: "opf-account-email" }, t("accounts.auto"))));
@@ -2173,6 +2191,7 @@ window.__ModuleLoader__.load({
 							}, probing ? spinnerIcon(true) : searchIcon(), E("span", null, probing ? t("probing") : t("probe")))),
 						toolbarRight)),
 				E("div", { className: "opf-body" },
+					settingsNote,
 					untrustedNote,
 					unclassifiedNote,
 					removedNote,

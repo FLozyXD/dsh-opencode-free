@@ -123,12 +123,14 @@ async function renderCard({
   routes = null,
   value = null,
   onSet = null,
+  configForms = true,
+  scopeStatus = 'ready',
 } = {}) {
   hookCells = []
   const setCalls = []
   let scopeValue = { hiddenModels: hidden, ...(value ?? {}) }
   const scope = {
-    getSnapshot: () => ({ status: 'ready', value: scopeValue }),
+    getSnapshot: () => ({ status: scopeStatus, value: scopeValue }),
     set: async (key, next) => {
       setCalls.push({ key, value: next })
       if (onSet !== null) return await onSet(key, next)
@@ -142,7 +144,7 @@ async function renderCard({
     get: (key) =>
       key === 'locale' ? { getSnapshot: () => ({ active: locale }), subscribe: () => () => {} } : undefined,
     inject: (deps, fn) => {
-      if (deps.includes('configForms')) fn({ configForms: { get: () => scope } })
+      if (deps.includes('configForms') && configForms) fn({ configForms: { get: () => scope } })
     },
     effect: (fn) => {
       try {
@@ -2074,6 +2076,30 @@ test('account labels follow the English locale', async () => {
     assert.ok(texts.includes('In use: one@example.com · acct-one'))
     assert.ok(!texts.includes('OpenCode 账号'), 'no Chinese account copy leaks into en')
     assert.ok(!texts.includes('总令牌'))
+  } finally {
+    mounted.dispose()
+  }
+})
+
+test('an unavailable settings scope (relay address grant) still renders models and accounts read-only', async () => {
+  const mounted = await renderCard({
+    configForms: false,
+    routes: accountRoute(ACCOUNT_SNAPSHOT),
+  })
+  try {
+    const { texts, inputs } = collect(mounted.rerender())
+    assert.ok(texts.includes('space-bunny-free'), 'the model list renders without configForms')
+    assert.ok(texts.includes('one@example.com'), 'the account list renders without configForms')
+    assert.ok(
+      texts.some((text) => text.includes('当前连接无法写入插件设置')),
+      'the read-only notice explains why writes are unavailable',
+    )
+    const switches = inputs.filter((input) => input.props.type === 'checkbox')
+    assert.ok(switches.length > 0, 'model switches are present')
+    assert.ok(switches.every((input) => input.props.disabled === true), 'model switches are disabled')
+    const radios = inputs.filter((input) => input.props.type === 'radio')
+    assert.ok(radios.length > 0, 'account radios are present')
+    assert.ok(radios.every((input) => input.props.disabled === true), 'account radios are disabled')
   } finally {
     mounted.dispose()
   }
