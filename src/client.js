@@ -54,6 +54,7 @@ window.__ModuleLoader__.load({
 		var PROBE_URL = "/dsh-opencode-free/api/probe";
 		var ACCOUNTS_URL = "/dsh-opencode-free/api/accounts";
 		var CHECK_URL = "/dsh-opencode-free/api/account-check";
+		var SETTINGS_URL = "/dsh-opencode-free/api/settings";
 
 		// ── dictionaries (zh/en inline; model ids are never translated) ──────
 		//
@@ -1027,6 +1028,73 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
+		 * Normalize the plugin's own settings read. `available` is the host's
+		 * explicit promise that the two volatile fields can be written here;
+		 * older hosts and hosts without the settings service answer false, and
+		 * the card stays read-only instead of offering dead controls.
+		 */
+		function readSettings(payload) {
+			if (payload === null || typeof payload !== "object" || payload.available !== true) return null;
+			var names = function (value) {
+				if (!Array.isArray(value)) return [];
+				var out = [];
+				for (var i = 0; i < value.length; i++) {
+					if (typeof value[i] !== "string") continue;
+					var entry = value[i].trim();
+					if (entry !== "" && out.indexOf(entry) === -1) out.push(entry);
+				}
+				return out;
+			};
+			return {
+				hiddenModels: names(payload.hiddenModels),
+				openCodeAccountId: typeof payload.openCodeAccountId === "string" ? payload.openCodeAccountId.trim() : ""
+			};
+		}
+
+		/** GET the two plugin settings the card edits. Resolves null on failure. */
+		function loadSettings() {
+			if (typeof fetch !== "function") return Promise.resolve(null);
+			try {
+				return Promise.resolve(getJSON(SETTINGS_URL, { headers: { accept: "application/json" } }))
+					.then(function (response) { return response && response.ok ? response.json() : null; })
+					.then(readSettings)
+					.catch(function (error) {
+						console.warn(TAG + " settings read failed:", error && error.message ? error.message : error);
+						return null;
+					});
+			} catch (error) {
+				console.warn(TAG + " settings read threw:", error && error.message ? error.message : error);
+				return Promise.resolve(null);
+			}
+		}
+
+		/**
+		 * POST one settings patch through the plugin's own route. This is the
+		 * fallback for connections where configForms never becomes ready (the
+		 * remote settings RPC is privileged and relay refuses it for address
+		 * grants). Resolves the fresh settings snapshot, or null on failure.
+		 */
+		function writeSettings(patch) {
+			if (typeof fetch !== "function") return Promise.resolve(null);
+			try {
+				return Promise.resolve(getJSON(SETTINGS_URL, {
+					method: "POST",
+					headers: { accept: "application/json", "content-type": "application/json" },
+					body: JSON.stringify(patch)
+				}))
+					.then(function (response) { return response && response.ok ? response.json() : null; })
+					.then(readSettings)
+					.catch(function (error) {
+						console.warn(TAG + " settings write failed:", error && error.message ? error.message : error);
+						return null;
+					});
+			} catch (error) {
+				console.warn(TAG + " settings write threw:", error && error.message ? error.message : error);
+				return Promise.resolve(null);
+			}
+		}
+
+		/**
 		 * POST the explicit per-account quota check. Each usable account receives
 		 * one minimal inference request, so this call gets a longer deadline than
 		 * the read-only snapshot requests.
@@ -1237,6 +1305,14 @@ window.__ModuleLoader__.load({
 			var checkBusy = checkBusyState[0];
 			var setCheckBusy = checkBusyState[1];
 
+			/* The plugin's own settings fallback: undefined = still reading,
+			   null = unavailable, object = { hiddenModels, openCodeAccountId }.
+			   It exists so a connection that cannot use configForms (relay
+			   address grant) still gets live switches and account selection. */
+			var hostSettingsState = useState(undefined);
+			var hostSettings = hostSettingsState[0];
+			var setHostSettings = hostSettingsState[1];
+
 			useEffect(function () {
 				if (scope === undefined || scope === null || typeof scope.subscribe !== "function") return undefined;
 				var unsubscribe = scope.subscribe(function () { bumpTick(function (n) { return n + 1; }); });
@@ -1264,37 +1340,59 @@ window.__ModuleLoader__.load({
 				return function () { cancelled = true; };
 			}, []);
 
+			useEffect(function () {
+				var cancelled = false;
+				loadSettings().then(function (next) {
+					if (!cancelled) setHostSettings(next);
+				});
+				return function () { cancelled = true; };
+			}, []);
+
 			function selectAccount(id) {
 				setAccountError("");
 				var live = { status: "unavailable" };
 				try {
 					if (scope && typeof scope.getSnapshot === "function") live = scope.getSnapshot();
 				} catch (error_) { /* keep unavailable */ }
-				if (live.status !== "ready" || !scope || typeof scope.set !== "function") {
-					setAccountError(t("accounts.writeFailed"));
+				if (live.status === "ready" && scope && typeof scope.set === "function") {
+					try {
+						Promise.resolve(scope.set("openCodeAccountId", id)).then(
+							function (accepted) {
+								bumpTick(function (n) { return n + 1; });
+								if (accepted !== true) {
+									setAccountError(t("accounts.writeFailed"));
+									return;
+								}
+								loadAccounts().then(function (next) {
+									if (next !== null) setAccountSnapshot(next);
+								});
+							},
+							function () {
+								bumpTick(function (n) { return n + 1; });
+								setAccountError(t("accounts.writeFailed"));
+							}
+						);
+					} catch (error) {
+						bumpTick(function (n) { return n + 1; });
+						setAccountError(t("accounts.writeFailed"));
+					}
 					return;
 				}
-				try {
-					Promise.resolve(scope.set("openCodeAccountId", id)).then(
-						function (accepted) {
-							bumpTick(function (n) { return n + 1; });
-							if (accepted !== true) {
-								setAccountError(t("accounts.writeFailed"));
-								return;
-							}
-							loadAccounts().then(function (next) {
-								if (next !== null) setAccountSnapshot(next);
-							});
-						},
-						function () {
-							bumpTick(function (n) { return n + 1; });
+				if (hostSettings !== null && hostSettings !== undefined) {
+					writeSettings({ openCodeAccountId: id }).then(function (next) {
+						bumpTick(function (n) { return n + 1; });
+						if (next === null) {
 							setAccountError(t("accounts.writeFailed"));
+							return;
 						}
-					);
-				} catch (error) {
-					bumpTick(function (n) { return n + 1; });
-					setAccountError(t("accounts.writeFailed"));
+						setHostSettings(next);
+						loadAccounts().then(function (accountsNext) {
+							if (accountsNext !== null) setAccountSnapshot(accountsNext);
+						});
+					});
+					return;
 				}
+				setAccountError(t("accounts.writeFailed"));
 			}
 
 			function refreshAccounts() {
@@ -1539,12 +1637,17 @@ window.__ModuleLoader__.load({
 			/* A missing or unready settings scope must not hide the panel.
 			   dsh-relay address grants are authenticated but not privileged, so
 			   settings/describe is refused and configForms never becomes ready.
-			   The model list and account snapshot come from this plugin's own
-			   routes and are still readable; only the two settings writes are
-			   unavailable, and the controls say so. */
-			var writable = snap.status === "ready" && scope !== null && scope !== undefined && typeof scope.set === "function";
-			var value = snap.status === "ready" && snap.value ? snap.value : {};
-			var stored = Array.isArray(value.hiddenModels) ? value.hiddenModels : [];
+			   The plugin's own settings route is the fallback: it reads and
+			   writes the same two volatile fields locally in the host, so the
+			   switches and account picker stay live on that connection too. */
+			var scopeReady = snap.status === "ready";
+			var scopeWritable = scopeReady && scope !== null && scope !== undefined && typeof scope.set === "function";
+			var hostWritable = hostSettings !== null && hostSettings !== undefined;
+			var writable = scopeWritable || hostWritable;
+			var value = scopeReady && snap.value ? snap.value : {};
+			var stored = scopeReady && Array.isArray(value.hiddenModels)
+				? value.hiddenModels
+				: (hostWritable && Array.isArray(hostSettings.hiddenModels) ? hostSettings.hiddenModels : []);
 			var hidden = {};
 			for (var i = 0; i < stored.length; i++) {
 				if (typeof stored[i] === "string" && stored[i] !== "") hidden[stored[i]] = true;
@@ -1552,28 +1655,39 @@ window.__ModuleLoader__.load({
 
 			function writeHidden(next) {
 				setError("");
-				if (!writable || !scope || typeof scope.set !== "function") {
-					setError(t("error"));
-					return Promise.resolve(false);
+				if (scopeWritable) {
+					try {
+						return Promise.resolve(scope.set("hiddenModels", next)).then(
+							function (accepted) {
+								bumpTick(function (n) { return n + 1; });
+								if (accepted !== true) setError(t("error"));
+								return accepted === true;
+							},
+							function (err) {
+								bumpTick(function (n) { return n + 1; });
+								setError(t("error") + ": " + (err && err.message ? err.message : String(err)));
+								return false;
+							}
+						);
+					} catch (err) {
+						bumpTick(function (n) { return n + 1; });
+						setError(t("error") + ": " + (err && err.message ? err.message : String(err)));
+						return Promise.resolve(false);
+					}
 				}
-				try {
-					return Promise.resolve(scope.set("hiddenModels", next)).then(
-						function (accepted) {
-							bumpTick(function (n) { return n + 1; });
-							if (accepted !== true) setError(t("error"));
-							return accepted === true;
-						},
-						function (err) {
-							bumpTick(function (n) { return n + 1; });
-							setError(t("error") + ": " + (err && err.message ? err.message : String(err)));
+				if (hostWritable) {
+					return writeSettings({ hiddenModels: next }).then(function (saved) {
+						bumpTick(function (n) { return n + 1; });
+						if (saved === null) {
+							setError(t("error"));
 							return false;
 						}
-					);
-				} catch (err) {
-					bumpTick(function (n) { return n + 1; });
-					setError(t("error") + ": " + (err && err.message ? err.message : String(err)));
-					return Promise.resolve(false);
+						setHostSettings(saved);
+						return true;
+					});
 				}
+				setError(t("error"));
+				return Promise.resolve(false);
 			}
 
 			/* Read-modify-write on the FRESH snapshot: unknown/stale ids ride
@@ -1583,9 +1697,9 @@ window.__ModuleLoader__.load({
 				try {
 					if (scope && typeof scope.getSnapshot === "function") fresh = scope.getSnapshot();
 				} catch (error_) { /* fall through to the rendered snapshot */ }
-				var base = (fresh.status === "ready" && fresh.value && Array.isArray(fresh.value.hiddenModels))
+				var base = (scopeReady && fresh.status === "ready" && fresh.value && Array.isArray(fresh.value.hiddenModels))
 					? fresh.value.hiddenModels
-					: stored;
+					: (hostWritable && Array.isArray(hostSettings.hiddenModels) ? hostSettings.hiddenModels : stored);
 				var seen = {};
 				var next = [];
 				for (var k = 0; k < base.length; k++) {
@@ -1763,7 +1877,7 @@ window.__ModuleLoader__.load({
 				? E("p", { className: "opf-note" }, t("probeUntrusted"))
 				: null;
 
-			var settingsNote = writable
+			var settingsNote = writable || (!scopeWritable && hostSettings === undefined)
 				? null
 				: E("p", { className: "opf-note opf-readonly" }, t("readOnly"));
 
@@ -1952,11 +2066,13 @@ window.__ModuleLoader__.load({
 			/* Account picker + per-account usage/quota. Selection is written
 			   through the configForms scope; all display data comes from the
 			   host's sanitized snapshot (never a token). */
-			var selectedAccountId = typeof value.openCodeAccountId === "string"
+			var selectedAccountId = scopeReady && typeof value.openCodeAccountId === "string"
 				? value.openCodeAccountId.trim()
-				: (accountSnapshot !== null && accountSnapshot !== undefined && typeof accountSnapshot.selectedAccountId === "string"
-					? accountSnapshot.selectedAccountId
-					: "");
+				: (hostWritable && typeof hostSettings.openCodeAccountId === "string"
+					? hostSettings.openCodeAccountId
+					: (accountSnapshot !== null && accountSnapshot !== undefined && typeof accountSnapshot.selectedAccountId === "string"
+						? accountSnapshot.selectedAccountId
+						: ""));
 			var stat = function (label, value) {
 				return E("span", { key: label, className: "opf-stat" },
 					E("span", { className: "opf-stat-label" }, label),

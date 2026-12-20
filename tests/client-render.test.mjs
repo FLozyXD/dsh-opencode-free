@@ -184,7 +184,7 @@ async function renderCard({
   globalThis.fetch = async (url, init) => {
     const method = (init && init.method) || 'GET'
     calls.push({ url: String(url), method })
-    if (routes !== null) return routes({ url: String(url), method })
+    if (routes !== null) return routes({ url: String(url), method, init })
     return { ok: true, json: async () => snapshot }
   }
   // Timers are captured so polling is deterministic: the test fires them.
@@ -2100,6 +2100,93 @@ test('an unavailable settings scope (relay address grant) still renders models a
     const radios = inputs.filter((input) => input.props.type === 'radio')
     assert.ok(radios.length > 0, 'account radios are present')
     assert.ok(radios.every((input) => input.props.disabled === true), 'account radios are disabled')
+  } finally {
+    mounted.dispose()
+  }
+})
+
+test('without configForms, switches and account selection write through the plugin settings route', async () => {
+  let settings = {
+    available: true,
+    hiddenModels: ['big-pickle'],
+    openCodeAccountId: 'acct-one',
+  }
+  const posts = []
+  const routes = ({ url, method, init }) => {
+    if (url.endsWith('/api/settings')) {
+      if (method === 'POST') {
+        const body = JSON.parse(init.body)
+        posts.push(body)
+        settings = { ...settings, ...body }
+      }
+      return { ok: true, json: async () => settings }
+    }
+    if (url.endsWith('/api/accounts')) return { ok: true, json: async () => ACCOUNT_SNAPSHOT }
+    return { ok: true, json: async () => SNAPSHOT }
+  }
+  const rows = (tree) =>
+    [...walk(tree)].filter(
+      (n) => n.tag === 'label' && String(n.props?.className).split(' ').includes('opf-row'),
+    )
+  const rowFor = (tree, id) =>
+    rows(tree).find((row) => [...walk(row)].some((node) => node.text === id))
+  const accountPick = (tree, email) =>
+    [...walk(tree)].find(
+      (n) =>
+        n.tag === 'label' &&
+        String(n.props?.className).split(' ').includes('opf-account-pick') &&
+        [...walk(n)].some((node) => node.text === email),
+    )
+  const mounted = await renderCard({ configForms: false, routes })
+  try {
+    const first = mounted.rerender()
+    const firstTexts = collect(first).texts
+    assert.ok(firstTexts.includes('space-bunny-free'), 'the model list renders without configForms')
+    assert.ok(
+      !firstTexts.some((text) => text.includes('当前连接无法写入插件设置')),
+      'the read-only notice is gone once the plugin settings route answers',
+    )
+    const firstInputs = collect(first).inputs
+    assert.ok(
+      firstInputs.filter((input) => input.props.type === 'checkbox').every((input) => input.props.disabled !== true),
+      'model switches are live through the settings route',
+    )
+    assert.ok(
+      firstInputs.filter((input) => input.props.type === 'radio').every((input) => input.props.disabled !== true),
+      'account radios are live through the settings route',
+    )
+    assert.equal(
+      [...walk(rowFor(first, 'big-pickle'))].find((n) => n.tag === 'input').props.checked,
+      false,
+      'the fallback snapshot hides big-pickle',
+    )
+
+    const toggle = [...walk(rowFor(first, 'space-bunny-free'))].find((n) => n.tag === 'input')
+    toggle.props.onChange()
+    await mounted.fireTimers()
+    assert.ok(
+      posts.some((body) => Array.isArray(body.hiddenModels) && body.hiddenModels.includes('space-bunny-free')),
+      'toggling a model posts hiddenModels to /api/settings',
+    )
+    assert.equal(
+      [...walk(rowFor(mounted.rerender(), 'space-bunny-free'))].find((n) => n.tag === 'input').props.checked,
+      false,
+      'the switch reflects the accepted write',
+    )
+
+    const pick = accountPick(mounted.rerender(), 'two@example.com')
+    assert.ok(pick, 'the second account renders')
+    const pickInput = [...walk(pick)].find((n) => n.tag === 'input')
+    pickInput.props.onChange()
+    await mounted.fireTimers()
+    assert.ok(
+      posts.some((body) => body.openCodeAccountId === 'acct-two'),
+      'choosing an account posts openCodeAccountId to /api/settings',
+    )
+    assert.ok(
+      collect(mounted.rerender()).inputs.filter((input) => input.props.type === 'radio').some((input) => input.props.checked),
+      'the chosen account is reflected in the radios',
+    )
   } finally {
     mounted.dispose()
   }

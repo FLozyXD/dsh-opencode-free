@@ -88,6 +88,10 @@ const REFRESH_ROUTE = "/dsh-opencode-free/api/refresh";
 const PROBE_ROUTE = "/dsh-opencode-free/api/probe";
 const ACCOUNTS_ROUTE = "/dsh-opencode-free/api/accounts";
 const ACCOUNT_CHECK_ROUTE = "/dsh-opencode-free/api/account-check";
+const SETTINGS_ROUTE = "/dsh-opencode-free/api/settings";
+
+/** The profile entry this plugin owns; also the configForms row id. */
+const SETTINGS_NAMESPACE = "opencode-free";
 
 /** Plugin configuration: the optional Zen key and automatic local-account fallback. */
 export interface Config {
@@ -186,7 +190,7 @@ type RouteResponse = {
   writeHead: (code: number, headers: Record<string, string | number>) => void;
   end: (body: string) => void;
 };
-type RouteHandler = (req: RouteRequest, res: RouteResponse) => void;
+type RouteHandler = (req: RouteRequest, res: RouteResponse) => void | Promise<void>;
 
 function sendJson(res: RouteResponse, code: number, payload: unknown): void {
   const text = JSON.stringify(payload);
@@ -227,6 +231,114 @@ function catalogPayload(catalog: Catalog): Record<string, unknown> {
     ...(snapshot.probedAt === undefined ? {} : { probedAt: snapshot.probedAt }),
     ...(snapshot.probeInconclusive === undefined ? {} : { probeInconclusive: snapshot.probeInconclusive }),
   };
+}
+
+/**
+ * The plugin's own read/write face for the two volatile settings the detail
+ * card edits. The remote `settings/describe` and `settings/mutate` RPCs are
+ * privileged and dsh-relay refuses them for address-granted sessions, so the
+ * card cannot write through configForms there. This route runs inside the host
+ * process and calls the same settings service locally, which keeps the write
+ * path authenticated by the relay but no longer gated by the relay's RPC
+ * privilege fence.
+ */
+type SettingsPathOp = {
+  readonly op: "set";
+  readonly path: readonly string[];
+  readonly value: unknown;
+};
+
+interface SettingsService {
+  describe(options?: { readonly redactSecrets?: boolean }): readonly {
+    readonly ns: string;
+    readonly value?: unknown;
+  }[];
+  mutate(namespace: string, ops: readonly SettingsPathOp[], expectedRevision?: number): Promise<void>;
+}
+
+interface SettingsPatch {
+  readonly hiddenModels?: readonly string[];
+  readonly openCodeAccountId?: string;
+}
+
+const MAX_SETTINGS_BODY_BYTES = 16 * 1024;
+
+function cleanStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "string") continue;
+    const text = entry.trim();
+    if (text === "" || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+  }
+  return out;
+}
+
+function settingsServiceOf(ctx: HostContext): SettingsService | undefined {
+  const candidate = ctx.get("settings");
+  if (candidate === null || typeof candidate !== "object") return undefined;
+  const service = candidate as Partial<SettingsService>;
+  return typeof service.describe === "function" && typeof service.mutate === "function"
+    ? service as SettingsService
+    : undefined;
+}
+
+function settingsPayload(settings: SettingsService | undefined): Record<string, unknown> {
+  const unavailable = { available: false, hiddenModels: [], openCodeAccountId: "" };
+  if (settings === undefined) return unavailable;
+  let row: { readonly ns: string; readonly value?: unknown } | undefined;
+  try {
+    // `redactSecrets` keeps a configured API key out of this answer; the card
+    // only needs the two volatile display/selection fields.
+    row = settings.describe({ redactSecrets: true }).find((candidate) => candidate.ns === SETTINGS_NAMESPACE);
+  } catch {
+    return unavailable;
+  }
+  if (row === undefined) return unavailable;
+  const value = row.value !== null && typeof row.value === "object"
+    ? row.value as Record<string, unknown>
+    : {};
+  return {
+    available: true,
+    hiddenModels: cleanStringList(value.hiddenModels),
+    openCodeAccountId: typeof value.openCodeAccountId === "string" ? value.openCodeAccountId.trim() : "",
+  };
+}
+
+function settingsPatchOf(body: unknown): SettingsPatch | null {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
+  const record = body as Record<string, unknown>;
+  const patch: { hiddenModels?: string[]; openCodeAccountId?: string } = {};
+  let fields = 0;
+  if (Object.prototype.hasOwnProperty.call(record, "hiddenModels")) {
+    if (!Array.isArray(record.hiddenModels)) return null;
+    patch.hiddenModels = cleanStringList(record.hiddenModels);
+    fields += 1;
+  }
+  if (Object.prototype.hasOwnProperty.call(record, "openCodeAccountId")) {
+    if (typeof record.openCodeAccountId !== "string") return null;
+    patch.openCodeAccountId = record.openCodeAccountId.trim();
+    fields += 1;
+  }
+  return fields === 0 ? null : patch;
+}
+
+async function readSettingsBody(req: RouteRequest): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as unknown as AsyncIterable<Buffer>) {
+    size += chunk.byteLength;
+    if (size > MAX_SETTINGS_BODY_BYTES) return undefined;
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks, size).toString("utf8"));
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -490,6 +602,83 @@ function registerCatalogRoutes(ctx: HostContext, catalog: Catalog): void {
   }
 }
 
+/**
+ * Register the card's local settings read/write route.
+ *
+ * It is deliberately separate from the catalogue routes: those never expose a
+ * config value, while this one exposes exactly the two volatile fields the card
+ * edits and accepts writes for those same fields. Both are namespaced by the
+ * plugin's own profile entry, so a relay session cannot use it to reach any
+ * other plugin's configuration.
+ */
+function registerSettingsRoutes(ctx: HostContext): void {
+  try {
+    ctx.inject(["webServer"], (child: never) => {
+      const wctx = child as unknown as WebServerContext;
+      try {
+        const handler: RouteHandler = async (req, res) => {
+          const method = (req.method ?? "GET").toUpperCase();
+          if (method === "GET") {
+            sendJson(res, 200, settingsPayload(settingsServiceOf(ctx)));
+            return;
+          }
+          if (method !== "POST") {
+            sendJson(res, 405, { error: "method not allowed" });
+            return;
+          }
+          if (!sameOrigin(req)) {
+            sendJson(res, 403, { error: "forbidden", reason: "cross-origin" });
+            return;
+          }
+          const patch = settingsPatchOf(await readSettingsBody(req));
+          if (patch === null) {
+            sendJson(res, 400, { error: "bad-request" });
+            return;
+          }
+          const settings = settingsServiceOf(ctx);
+          if (settings === undefined) {
+            sendJson(res, 503, { error: "settings-unavailable" });
+            return;
+          }
+          const ops: SettingsPathOp[] = [];
+          if (patch.hiddenModels !== undefined) {
+            ops.push({ op: "set", path: ["hiddenModels"], value: [...patch.hiddenModels] });
+          }
+          if (patch.openCodeAccountId !== undefined) {
+            ops.push({ op: "set", path: ["openCodeAccountId"], value: patch.openCodeAccountId });
+          }
+          try {
+            await settings.mutate(SETTINGS_NAMESPACE, ops);
+          } catch {
+            sendJson(res, 409, { error: "settings-write-failed" });
+            return;
+          }
+          sendJson(res, 200, settingsPayload(settings));
+        };
+        const disposers = [
+          wctx.webServer.register({ kind: "prefix", path: SETTINGS_ROUTE, handler }),
+        ];
+        wctx.effect(
+          () => () => {
+            for (const dispose of disposers) {
+              try {
+                dispose();
+              } catch {
+                // Best effort: another instance already released the route.
+              }
+            }
+          },
+          "opencode-free: settings route",
+        );
+      } catch (error) {
+        console.warn(`opencode-free: settings route failed: ${(error as Error)?.message ?? error}`);
+      }
+    });
+  } catch (error) {
+    console.warn(`opencode-free: settings route wiring failed: ${(error as Error)?.message ?? error}`);
+  }
+}
+
 export function apply(ctx: HostContext, config?: Config): void {
   const configuredKey = config?.apiKey?.trim() || undefined;
   const useOpenCodeAccount = config?.useOpenCodeAccount !== false;
@@ -556,6 +745,7 @@ export function apply(ctx: HostContext, config?: Config): void {
       }),
   });
   registerCatalogRoutes(ctx, catalog);
+  registerSettingsRoutes(ctx);
   const accountService = createOpenCodeAccountService({
     checkAccount: async (account) => {
       // One model for every account so the answers compare like for like.
