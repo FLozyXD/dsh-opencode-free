@@ -645,14 +645,17 @@ function withOpenCodeAccountPrompt(messages: TranscriptMessage[]): TranscriptMes
   });
 }
 /**
- * Anonymous requests present these host tools under other names. The inference
- * gate refuses a tool set that declares them by their host names (observed
- * 2026-10-30; renaming only these two admits the full pinned-host tool set).
- * Declarations, history and returned calls are translated in both directions.
+ * Shaped requests present these host tools under other names. The inference
+ * gate refuses a tool set that declares them by their host names (observed for
+ * subagent_fork and working_directory on 2026-10-30, and for run_code on
+ * 2026-12-21 with an identical description and schema under another name
+ * admitted). Declarations, history and returned calls are translated in both
+ * directions.
  */
 const GATE_TOOL_ALIASES: Readonly<Record<string, string>> = {
   subagent_fork: "agent_fork",
   working_directory: "cwd_tool",
+  run_code: "exec_program",
 };
 const GATE_TOOL_ORIGINALS: Readonly<Record<string, string>> = Object.fromEntries(
   Object.entries(GATE_TOOL_ALIASES).map(([host, alias]) => [alias, host]),

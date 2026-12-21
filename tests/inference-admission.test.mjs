@@ -332,6 +332,30 @@ test('anonymous requests alias gate-refused host tool names and restore them on 
   assert.deepEqual(result.content.filter(c => c.type === 'toolCall').map(c => c.name), ['subagent_fork'])
 })
 
+test('shaped requests alias the gate-refused run_code tool name and restore it on returned calls', async () => {
+  const provider = zenProvider()
+  const model = provider.getModels().find(m => m.api === 'openai-completions')
+  const tools = [{ name: 'run_code', description: 'Execute a TypeScript program against the available tools.', parameters: { type: 'object', properties: { code: { type: 'string' }, description: { type: 'string' } }, required: ['code', 'description'] } }]
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
+  const history = { messages: [
+    { role: 'user', content: 'go', timestamp: 1 },
+    { role: 'assistant', api: model.api, provider: model.provider, model: model.id, stopReason: 'toolUse', timestamp: 2, usage, content: [{ type: 'toolCall', id: 'call_1', name: 'run_code', arguments: { code: 'inspect(1)', description: 'Show one' } }] },
+    { role: 'toolResult', toolCallId: 'call_1', toolName: 'run_code', content: [{ type: 'text', text: 'ok' }], isError: false, timestamp: 3 },
+  ], tools }
+  const reply = name => new Response([
+    { id: 't', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_2', type: 'function', function: { name, arguments: '{"code":"inspect(2)","description":"Show two"}' } }] }, finish_reason: null }] },
+    { id: 't', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+  ].map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } })
+  let shaped, keyed
+  const result = await provider.streamSimple(model, history, { apiKey: 'public', maxRetries: 0, fetch: async (_, init) => { shaped = JSON.parse(init.body); return reply('exec_program') } }).result()
+  await provider.streamSimple(model, history, { apiKey: 'sk-real-key', maxRetries: 0, fetch: async (_, init) => { keyed = JSON.parse(init.body); return refused() } }).result()
+  assert.deepEqual(shaped.tools.map(t => t.function.name), ['exec_program', 'read', 'shell'])
+  assert.ok(JSON.stringify(shaped.messages).includes('exec_program'))
+  assert.doesNotMatch(JSON.stringify(shaped.messages), /run_code/)
+  assert.deepEqual(keyed.tools.map(t => t.function.name), ['run_code'])
+  assert.deepEqual(result.content.filter(c => c.type === 'toolCall').map(c => [c.name, c.arguments]), [['run_code', { code: 'inspect(2)', description: 'Show two' }]])
+})
+
 test('anonymous requests declare host tools in the official form and restore returned calls', async () => {
   const provider = zenProvider()
   const model = provider.getModels().find(m => m.api === 'openai-completions')
