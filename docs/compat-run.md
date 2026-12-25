@@ -153,9 +153,13 @@ opencode run --standalone -m opencode/<model> "Reply with OK only."
   ([ADR-0009](adr/0009-anonymous-path-best-effort.md)).
 
 The check costs one anonymous request; run it only when live requests are
-authorized. The plugin itself sends an unresolved 429 once: it tells DSH the
-upstream's "usage limit reached", which DSH files as `QUOTA` and does not retry
-(replay R8).
+authorized. The plugin suppresses SDK retries for an unresolved 429 and keeps
+the real HTTP 429 and `FreeUsageLimitError` type instead of fabricating
+"usage limit reached" (replay R8). DSH therefore files a plain 429 as
+`RATE_LIMIT`, not `QUOTA`; the observed Retry-After is about an hour, which is
+above the default retry maxDelay, so DSH does not retry it immediately either.
+For an OAuth account or a Zen key the guidance names that credential rather
+than offering anonymous shared-IP advice.
 
 ## Quota and keyed comparison
 

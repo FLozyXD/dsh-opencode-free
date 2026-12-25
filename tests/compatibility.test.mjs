@@ -21,7 +21,9 @@ import {
   PROBE_MAX_TOKENS,
   patchNodeHttpForZen,
   probeModel,
+  ZEN_ACCOUNT_UNRESOLVED_429_GUIDANCE,
   ZEN_FAILURE_GUIDANCE,
+  ZEN_KEY_UNRESOLVED_429_GUIDANCE,
   freeModels,
   isEncryptedContentError,
   requestHeader,
@@ -418,13 +420,25 @@ test('upstream failures classify to actionable guidance (recorded bodies)', () =
   assert.doesNotMatch(ZEN_FAILURE_GUIDANCE['anon-gated'], /非插件問題|即解|出口 IP/)
   assert.match(ZEN_FAILURE_GUIDANCE['quota-exhausted'], /OPENCODE_API_KEY/)
   assert.match(ZEN_FAILURE_GUIDANCE['bad-key'], /key/)
-  // An unresolved 429 names both causes, how to tell them apart, and what a key buys.
+  // An unresolved 429 names the possible causes, how to tell them apart, and
+  // does not turn the upstream 429 into a quota verdict.
   const unresolved = ZEN_FAILURE_GUIDANCE['unresolved-429']
-  assert.match(unresolved, /匿名額度用盡/)
+  assert.match(unresolved, /原因未判定/)
+  assert.match(unresolved, /共享出口 IP/)
   assert.match(unresolved, /准入拒絕/)
   assert.match(unresolved, /同一個 IP[\s\S]*官方 OpenCode/)
   assert.match(unresolved, /OPENCODE_API_KEY[\s\S]*付費模型/)
   assert.match(unresolved, /VPN/)
+  assert.match(unresolved, /Retry-After/)
+  assert.match(ZEN_ACCOUNT_UNRESOLVED_429_GUIDANCE, /OpenCode 帳號憑證/)
+  assert.match(ZEN_ACCOUNT_UNRESOLVED_429_GUIDANCE, /不能證明帳號的全部額度已耗盡/)
+  assert.doesNotMatch(ZEN_ACCOUNT_UNRESOLVED_429_GUIDANCE, /匿名額度用盡[\s\S]*准入拒絕/)
+  assert.match(ZEN_KEY_UNRESOLVED_429_GUIDANCE, /Zen API key/)
+  assert.doesNotMatch(ZEN_KEY_UNRESOLVED_429_GUIDANCE, /匿名額度/)
+  for (const guidance of [unresolved, ZEN_ACCOUNT_UNRESOLVED_429_GUIDANCE, ZEN_KEY_UNRESOLVED_429_GUIDANCE]) {
+    assert.doesNotMatch(guidance, /usage[\s_-]+limit[\s_-]+(?:exceeded|exhausted|reached)/i)
+    assert.doesNotMatch(guidance, /\b(?:quota|usage[\s_-]+limit)[\s_-]+(?:exceeded|exhausted|reached)\b/i)
+  }
   assert.doesNotMatch(ZEN_FAILURE_GUIDANCE.unknown, /reverify/)
 })
 
@@ -501,7 +515,29 @@ test('request path surfaces guidance on gate failures (fixture transport)', asyn
   const r429 = await p
     .streamSimple(model, ctx, { fetch: gate(429, '{"error":{"type":"FreeUsageLimitError"}}'), maxRetries: 0 })
     .result()
-  assert.match(r429.errorMessage, /重置/)
+  assert.match(r429.errorMessage, /Retry-After/)
+  assert.doesNotMatch(r429.errorMessage, /usage limit reached/i)
+  assert.doesNotMatch(r429.errorMessage, /anonymous quota/i)
+  const r429Account = await p
+    .streamSimple(model, ctx, {
+      apiKey: 'st_test-account-token',
+      fetch: gate(429, '{"error":{"type":"FreeUsageLimitError"}}'),
+      maxRetries: 0,
+    })
+    .result()
+  assert.match(r429Account.errorMessage, /OpenCode 帳號憑證/)
+  assert.match(r429Account.errorMessage, /FreeUsageLimitError/)
+  assert.match(r429Account.errorMessage, /Retry-After/)
+  assert.doesNotMatch(r429Account.errorMessage, /匿名額度|usage limit reached/i)
+  const r429Key = await p
+    .streamSimple(model, ctx, {
+      apiKey: 'sk-configured-zen-key',
+      fetch: gate(429, '{"error":{"type":"FreeUsageLimitError"}}'),
+      maxRetries: 0,
+    })
+    .result()
+  assert.match(r429Key.errorMessage, /Zen API key/)
+  assert.doesNotMatch(r429Key.errorMessage, /匿名額度|usage limit reached/i)
   const r401 = await p
     .streamSimple(model, ctx, {
       fetch: gate(401, '{"error":{"message":"invalid x-api-key"}}'),
