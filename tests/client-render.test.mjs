@@ -1563,7 +1563,9 @@ const ACCOUNT_SNAPSHOT = {
         cacheReadTokens: 2500,
         cacheWriteTokens: 100,
         totalTokens: 4600,
-        costUsd: 1.2345,
+        costUsd: 9.99,
+        savedUsd: 1.2345,
+        unpricedTokens: 123,
       },
       daily: {
         status: 'ok',
@@ -1574,7 +1576,9 @@ const ACCOUNT_SNAPSHOT = {
         cacheReadTokens: 300,
         cacheWriteTokens: 5,
         totalTokens: 425,
-        costUsd: 0.42,
+        costUsd: 9.99,
+        savedUsd: 0.42,
+        unpricedTokens: 0,
       },
       quota: {
         status: 'meters',
@@ -1614,7 +1618,9 @@ const ACCOUNT_SNAPSHOT = {
         cacheReadTokens: 15,
         cacheWriteTokens: 0,
         totalTokens: 30,
-        costUsd: 0,
+        costUsd: 0.77,
+        savedUsd: 0.5,
+        unpricedTokens: 0,
       },
       daily: {
         status: 'ok',
@@ -1625,7 +1631,9 @@ const ACCOUNT_SNAPSHOT = {
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         totalTokens: 0,
-        costUsd: 0,
+        costUsd: 0.11,
+        savedUsd: 0.13,
+        unpricedTokens: 0,
       },
       quota: { status: 'none', meters: [] },
     },
@@ -1712,15 +1720,36 @@ test('the account section lists local accounts with selection, usage and quota m
     assert.ok(expired.text.includes('已过期'), 'expired credentials are labelled')
     assert.ok(bad.text.includes('不可用'), 'unusable credentials are labelled')
 
-    for (const stat of ['4,600', '1,200', '800', '2,500', '100', '1,234', '$1.23', '$0']) {
+    for (const stat of ['4,600', '1,200', '800', '2,500', '100', '1,234', '$1.23', '$0.5', '$0.55', '$1.73']) {
       assert.ok(texts.includes(stat), `usage stat ${stat} renders`)
     }
-    assert.ok(texts.includes('近 30 天用量') && texts.includes('总令牌') && texts.includes('费用'))
+    assert.ok(
+      texts.includes('近 30 天用量') && texts.includes('总令牌') && texts.includes('已节省（估算）'),
+      'the actual cost label is replaced by estimated savings',
+    )
+    assert.ok(
+      texts.includes(
+        'DeepSeek 模型按 DeepSeek API 官方高峰价估算，其余按同款 Zen 付费价估算；无参考价格的令牌不计入。',
+      ),
+      'the estimate explains the DeepSeek official and Zen reference prices',
+    )
+    assert.ok(!texts.includes('费用'), 'the billed-cost label is not rendered')
+    assert.ok(!texts.includes('$9.99') && !texts.includes('$0.77') && !texts.includes('$0.11'), 'billed costs are not shown')
+    assert.ok(texts.includes('所有账号节省合计'), 'cross-account savings summary renders')
+    assert.ok(texts.includes('今日') && texts.includes('近 30 天'), 'summary covers today and 30 days')
+    assert.ok(
+      texts.includes('未计入估算（无参考价格）的令牌：123'),
+      'per-account unpriced tokens are called out',
+    )
+    assert.ok(
+      texts.some((t) => t.includes('近 30 天 · 未计入估算（无参考价格）的令牌：123')),
+      'the summary also reports unpriced tokens',
+    )
     assert.ok(
       texts.includes('今日用量（自约 03:00 MSK 起）'),
       'daily usage starts at the UTC day boundary (about 03:00 MSK)',
     )
-    for (const stat of ['425', '80', '40', '300', '5', '12', '$0.42']) {
+    for (const stat of ['425', '80', '40', '300', '5', '12', '$0.42', '$0.13', '$0.55']) {
       assert.ok(texts.includes(stat), `daily usage stat ${stat} renders`)
     }
     assert.ok(texts.includes('今日用量不可用 · 凭据已过期'), 'unavailable daily usage names the reason')
@@ -1829,7 +1858,8 @@ test('refreshing usage POSTs to the accounts route and adopts new data or keeps 
               ...account.usage,
               totalTokens: 9876,
               requests: 4321,
-              costUsd: 9.8765,
+              costUsd: 4.4444,
+              savedUsd: 9.8765,
             },
           }
         : account,
@@ -1864,6 +1894,8 @@ test('refreshing usage POSTs to the accounts route and adopts new data or keeps 
       'refresh posts to the same accounts route',
     )
     assert.ok(view.texts.includes('9,876') && view.texts.includes('4,321') && view.texts.includes('$9.88'))
+    assert.ok(view.texts.includes('$10.38'), 'the cross-account summary updates after a refresh')
+    assert.ok(!view.texts.includes('$4.44'), 'the refreshed billed cost is not shown')
     assert.ok(!view.texts.includes('4,600'), 'the older totals are replaced')
 
     phase = 'fail'
@@ -2072,6 +2104,14 @@ test('account labels follow the English locale', async () => {
     assert.ok(texts.some((text) => text.includes('Rate limited · HTTP 429')))
     assert.ok(texts.some((text) => text.includes('IP 198.51.100.23')))
     assert.ok(texts.includes('Total tokens'))
+    assert.ok(texts.includes('Saved (est.)'))
+    assert.ok(texts.includes('Saved across all accounts'))
+    assert.ok(
+      texts.includes(
+        'DeepSeek models use official DeepSeek API peak rates; other models use the paid Zen list price for the same model. Tokens without a reference price are excluded.',
+      ),
+    )
+    assert.ok(texts.includes('Tokens excluded from the estimate (no reference price): 123'))
     assert.ok(texts.includes('Free tier: the upstream exposes no quota API data.'))
     assert.ok(texts.includes('In use: one@example.com · acct-one'))
     assert.ok(!texts.includes('OpenCode 账号'), 'no Chinese account copy leaks into en')

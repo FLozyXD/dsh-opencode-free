@@ -44,6 +44,7 @@ import { needsOpenCodeCiphers, zenHttpsFetch } from "./zen-tls.js";
 import { openCodeAccountAccessToken } from "./opencode-account.js";
 import { createOpenCodeAccountService } from "./opencode-account-usage.js";
 import type { OpenCodeAccountService, OpenCodeSnapshotOptions } from "./opencode-account-usage.js";
+import { createPriceBook } from "./zen-pricing.js";
 
 export {
   BASE_URL,
@@ -747,6 +748,7 @@ export function apply(ctx: HostContext, config?: Config): void {
   registerCatalogRoutes(ctx, catalog);
   registerSettingsRoutes(ctx);
   const accountService = createOpenCodeAccountService({
+    priceBook: createPriceBook({}),
     checkAccount: async (account) => {
       // One model for every account so the answers compare like for like.
       // Prefer a model the user can see: the effective list excludes models a

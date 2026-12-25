@@ -11,6 +11,8 @@ This guide covers catalogue refresh, probes, cache recovery, and optional keys.
   models are free and of their context limits, output limits, input modalities,
   reasoning levels and endpoint channel ([ADR-0005](adr/0005-official-model-list-as-free-model-source.md)).
   A model is free when it is a chat model and every declared price is zero.
+  The one exception is `deepseek-v4.1-flash-free`, whose context window and output
+  limit are overridden locally to 1,000,000 and 384,000 tokens.
   Listing requests do not consume inference quota.
 - Refreshes are lazy: after 30 minutes the next catalogue read refreshes the
   list. It is not a promise of a background update at an exact time. The
@@ -125,11 +127,24 @@ The same section shows per-account activity and quota:
 
 - **Usage** comes from OpenCode Console's usage export API
   (`/console/api/v2/usage/export?range=30d`): requests, input, output, cache
-  read/write and total tokens, and cost. Totals are aggregated by the plugin for
-  the last 30 days and separately for today. **Today** means the current UTC day
-  (it starts at 00:00 UTC, about 03:00 Moscow time); the API does not expose an
-  exact free-tier quota reset, so treat that boundary as approximate. Today's
-  rows come from the same export with no extra request.
+  read/write and total tokens. Instead of the billed cost (`$0` on the free
+  tier), each account shows the estimated value saved on zero-cost tokens.
+  DeepSeek models use the [official DeepSeek API prices](https://api-docs.deepseek.com/quick_start/pricing/)
+  in USD at peak rates (checked on 2026-12-20):
+  `deepseek-v4.1-flash-free` uses `deepseek-flash` rates and
+  `deepseek-v4-pro-free` uses `deepseek-v4-pro`; DeepSeek has no separate
+  cache-write rate, so written prompt tokens use the cache-miss input rate.
+  Peak rates are used because the export has day granularity only, so off-peak
+  hours cannot be selected reliably. Other free
+  models use the paid Zen list price for the same model from the public model
+  list. Tokens of models without a reference price are excluded and counted in
+  a note. DeepSeek prices are embedded in the plugin and still apply when the
+  Zen list is temporarily unavailable. A summary below the account list adds up the estimate
+  across all accounts for today and the last 30 days. Totals are aggregated by
+  the plugin for the last 30 days and separately for today. **Today** means the
+  current UTC day (it starts at 00:00 UTC, about 03:00 Moscow time); the API
+  does not expose an exact free-tier quota reset, so treat that boundary as
+  approximate. Today's rows come from the same export with no extra request.
 - **Quota** meters appear only when the upstream Console reports a budget policy
   or a Go usage meter for that account (rolling, weekly, monthly percent and
   reset time). The free tier does not expose a daily free-message quota API, so

@@ -244,14 +244,27 @@ export interface DerivedCatalog {
 }
 
 /**
+ * Local limit overrides for the free DeepSeek model. The upstream list
+ * advertises `deepseek-v4.1-flash-free` at 200 000 context / 32 000 output,
+ * while DSH is asked to expose the same 1 000 000-token context and
+ * 384 000-token output as the paid DeepSeek V4.1 Flash route. Kept at the
+ * single derivation point so cached and freshly fetched catalogues agree.
+ */
+const MODEL_LIMIT_OVERRIDES: Readonly<
+  Record<string, { readonly contextWindow?: number; readonly maxTokens?: number }>
+> = {
+  "deepseek-v4.1-flash-free": { contextWindow: 1_000_000, maxTokens: 384_000 },
+};
+
+/**
  * One list entry → one pi-ai model. Everything the plugin can learn about a
  * model's CAPABILITIES is taken from the entry rather than inherited:
  *
  *   - image input      ← `modalities.input` (pi-ai knows only text/image, so any
  *                        `image/*` type counts as image; audio/video/pdf are
  *                        dropped, not silently kept)
- *   - context window   ← `limit.context`
- *   - max output       ← `limit.output`
+ *   - context window   ← `limit.context` (with a local override above)
+ *   - max output       ← `limit.output` (with a local override above)
  *   - thinking levels  ← `capabilities.reasoning.effort`
  *
  * A field the list does not publish falls back to the template, and the
@@ -266,6 +279,7 @@ function buildModel(
   knownApis?: ReadonlyMap<string, Api>,
 ): Model<Api> {
   const id = typeof record.id === "string" && record.id !== "" ? record.id : "";
+  const limitOverride = MODEL_LIMIT_OVERRIDES[id];
   const api = channelFor(record, knownApis);
   const limit = isPlainObject(record.limit) ? record.limit : {};
   const capabilities = isPlainObject(record.capabilities) ? record.capabilities : {};
@@ -288,8 +302,8 @@ function buildModel(
     // Free by construction here (isFree already proved it); stated explicitly
     // so a stray inherited tier cannot reintroduce a non-zero rate.
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: finitePositive(limit.context) ?? template.contextWindow,
-    maxTokens: finitePositive(limit.output) ?? template.maxTokens,
+    contextWindow: limitOverride?.contextWindow ?? finitePositive(limit.context) ?? template.contextWindow,
+    maxTokens: limitOverride?.maxTokens ?? finitePositive(limit.output) ?? template.maxTokens,
     thinkingLevelMap: (levels ?? undefined) as Model<Api>["thinkingLevelMap"],
     // `compat` is transport-specific. Carrying the template's completions
     // overrides onto a responses model would misconfigure it, so a channel

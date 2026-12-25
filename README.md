@@ -108,7 +108,9 @@ cache recovery, and key verification.
 
 The model picker shows the current catalogue rather than a fixed model list.
 Context sizes, image support, and reasoning levels come from each model's
-published metadata. Failed refreshes preserve the cached list; without a cache,
+published metadata, except that `deepseek-v4.1-flash-free` is exposed with
+local overrides of a 1,000,000-token context window and a 384,000-token output limit.
+Failed refreshes preserve the cached list; without a cache,
 the plugin falls back to pi-ai's bundled models.
 
 The detail page also shows a local OpenCode account section. Picking an account
@@ -116,9 +118,14 @@ The detail page also shows a local OpenCode account section. Picking an account
 switches accounts in OpenCode or edits `opencode.db`. Each listed account shows
 daily usage (today from 00:00 UTC, about 03:00 MSK; the exact free-tier reset is
 not exposed) and 30-day token usage from OpenCode Console and, when available,
-quota meters. Both come from the same usage export. The account data is cached
-for 5 minutes and the **Refresh usage** button fetches it again; free-tier
-accounts have no upstream quota API and show a no-quota-data note. **Check
+quota meters. Both come from the same usage export. Each account's billed cost
+is replaced by an estimated saving: DeepSeek tokens use official DeepSeek API
+peak rates, other zero-cost tokens are valued at the paid Zen list price for
+the same model, and models without a reference price are excluded from the
+total. A summary below the account list adds up today's and the last 30 days'
+savings across all accounts. The account data is cached for 5
+minutes and the **Refresh usage** button fetches it again; free-tier accounts
+have no upstream quota API and show a no-quota-data note. **Check
 quota** asks the inference endpoint directly: it sends exactly one minimal
 request per usable account (16 output tokens, no retry or channel fallback) and
 labels each account **Quota OK**, **Quota exhausted**, or **Check failed** with
@@ -218,7 +225,9 @@ Compaction is a separate request.
   only to `opencode.ai` Console/Go usage endpoints. Aggregated non-secret daily
   and 30-day results are cached for 5 minutes; no access/refresh token or raw
   upstream body is returned to the browser. Token renewal stays with OpenCode,
-  and expired tokens are skipped. The **Check quota** button additionally sends
+  and expired tokens are skipped. The saved-value estimate also reads Zen's
+  public model list without account credentials; DeepSeek models use official
+  rates embedded in the plugin. The **Check quota** button additionally sends
   one minimal inference request per usable account with that account's token to
   the inference endpoint, only when pressed. Each run also asks
   `opencode.ai/cdn-cgi/trace` once for the public egress IP without

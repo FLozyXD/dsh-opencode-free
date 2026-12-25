@@ -56,6 +56,7 @@ function serviceWith(accounts, handlers, options = {}) {
     now: options.now ?? (() => NOW),
     ttlMs: options.ttlMs,
     timeoutMs: options.timeoutMs,
+    ...(options.priceBook === undefined ? {} : { priceBook: options.priceBook }),
     readAccounts: (readOptions) => {
       readCalls.push(readOptions)
       return records
@@ -144,6 +145,90 @@ test('usage export is aggregated and quota without budgets or Go meters reports 
   assert.ok(!serialized.includes('rt_refresh_a'))
   assert.ok(!('access' in snapshot.accounts[0]))
   assert.ok(!('refresh' in snapshot.accounts[0]))
+})
+
+test('zero-cost DeepSeek usage uses official API prices; paid rows and unpriced models are kept out', async () => {
+  const prices = new Map([
+    [
+      'deepseek-v4.1-flash',
+      {
+        inputPerMillion: 0.12,
+        outputPerMillion: 0.48,
+        cacheReadPerMillion: 0.0024,
+        cacheWrite5mPerMillion: 0.06,
+        cacheWrite1hPerMillion: 0.12,
+      },
+    ],
+  ])
+  const usage = csvResponse([
+    '2026-12-18,user,user_a,"Doe, A",opencode,deepseek-v4.1-flash-free,1,2000000,1000000,1000000,100000,200000,0,0',
+    '2026-12-17,user,user_a,"Doe, A",opencode,deepseek-v4.1-flash-free,1,1000000,500000,500000,0,0,0,0',
+    '2026-12-18,user,user_a,"Doe, A",opencode,deepseek-v4.1-flash,1,1000000,1000000,0,0,0,150000000,1.5',
+    '2026-12-18,user,user_a,"Doe, A",opencode,big-pickle,1,5,7,11,0,0,0,0',
+  ])
+  const ctx = serviceWith(
+    [account()],
+    { usage, budgets: response(200, '[]'), go: response(403, '') },
+    { priceBook: { prices: async () => prices } },
+  )
+  const snapshot = await ctx.service.snapshot()
+  const entry = snapshot.accounts[0]
+  assert.deepEqual(entry.usage, {
+    status: 'ok',
+    range: '30d',
+    requests: 4,
+    inputTokens: 4_000_005,
+    outputTokens: 2_500_007,
+    cacheReadTokens: 1_500_011,
+    cacheWriteTokens: 300_000,
+    totalTokens: 8_300_023,
+    costUsd: 1.5,
+    savedUsd: 2.799,
+    unpricedTokens: 23,
+  })
+  assert.deepEqual(entry.daily, {
+    status: 'ok',
+    day: '2026-12-18',
+    requests: 3,
+    inputTokens: 3_000_005,
+    outputTokens: 2_000_007,
+    cacheReadTokens: 1_000_011,
+    cacheWriteTokens: 300_000,
+    totalTokens: 6_300_023,
+    costUsd: 1.5,
+    savedUsd: 1.896,
+    unpricedTokens: 23,
+  })
+})
+
+test('DeepSeek usage keeps its official estimate when the Zen price list is unavailable', async () => {
+  const usage = csvResponse([
+    '2026-12-18,user,user_a,"Doe, A",opencode,deepseek-v4.1-flash-free,1,1000000,1000000,1000000,0,0,0,0',
+    '2026-12-18,user,user_a,"Doe, A",opencode,big-pickle,1,10,20,30,40,50,0,0',
+  ])
+  const ctx = serviceWith(
+    [account()],
+    { usage, budgets: response(200, '[]'), go: response(403, '') },
+    { priceBook: { prices: async () => null } },
+  )
+  const snapshot = await ctx.service.snapshot()
+  const entry = snapshot.accounts[0]
+  assert.equal(entry.usage.savedUsd, 1.506)
+  assert.equal(entry.usage.unpricedTokens, 150)
+  assert.equal(entry.daily.savedUsd, 1.506)
+  assert.equal(entry.daily.unpricedTokens, 150)
+})
+
+test('usage omits the estimate when no pricing answer is available', async () => {
+  const ctx = serviceWith(
+    [account()],
+    { usage: OK_USAGE, budgets: response(200, '[]'), go: response(403, '') },
+    { priceBook: { prices: async () => null } },
+  )
+  const snapshot = await ctx.service.snapshot()
+  assert.ok(!('savedUsd' in snapshot.accounts[0].usage))
+  assert.ok(!('unpricedTokens' in snapshot.accounts[0].usage))
+  assert.ok(!('savedUsd' in snapshot.accounts[0].daily))
 })
 
 test('budget and Go meters are parsed, rounded, clamped and reset timestamps normalized', async () => {

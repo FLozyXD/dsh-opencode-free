@@ -668,6 +668,20 @@ test('account snapshot route is fenced, refreshed on POST, returns no tokens, an
     if (target.includes('/usage/export')) return plainResponse(200, usageCsv)
     if (target.endsWith('/current-budgets')) return plainResponse(200, '[]')
     if (target.endsWith('/zen/go/v1/usage')) return plainResponse(403, '{}')
+    if (target.endsWith('/inference/openai/v1/models')) {
+      return plainResponse(
+        200,
+        JSON.stringify({
+          data: [
+            {
+              id: 'model',
+              type: 'chat',
+              cost: { text: { input: { price: 0.1 }, output: { price: 0.2 } } },
+            },
+          ],
+        }),
+      )
+    }
     return plainResponse(500, '')
   }
 
@@ -688,8 +702,10 @@ test('account snapshot route is fenced, refreshed on POST, returns no tokens, an
   assert.equal(row.usage.requests, 4)
   assert.equal(row.usage.totalTokens, 163)
   assert.equal(row.usage.costUsd, 0.0025)
+  assert.equal(row.usage.savedUsd, 0, 'paid rows are not counted as saved')
+  assert.equal(row.usage.unpricedTokens, 0)
   assert.deepEqual(row.quota, { status: 'none', meters: [] })
-  assert.equal(urls.length, 6, 'both local accounts are fetched')
+  assert.equal(urls.length, 7, 'both local accounts and the public price list are fetched')
   const usageAuth = () => auth.filter((call) => call.url.includes('/usage/export')).map((call) => call.authorization)
   assert.deepEqual(usageAuth().slice().sort(), ['Bearer st_account_one', 'Bearer st_account_two'])
   assert.ok(!JSON.stringify(first.body).includes('st_account'))
@@ -700,11 +716,11 @@ test('account snapshot route is fenced, refreshed on POST, returns no tokens, an
   assert.equal(second.status, 200)
   assert.equal(second.body.selectedAccountId, '2')
   assert.equal(second.body.effectiveAccountId, '2')
-  assert.equal(urls.length, 6, 'within TTL the snapshot is served from cache')
+  assert.equal(urls.length, 7, 'within TTL the snapshot and prices are served from cache')
 
   const posted = await callRoute(mounted.host, path, 'POST')
   assert.equal(posted.status, 200)
-  assert.equal(urls.length, 12, 'POST forces a refresh')
+  assert.equal(urls.length, 13, 'POST forces an account refresh without refetching prices')
   assert.deepEqual(usageAuth().slice().sort(), [
     'Bearer st_account_one',
     'Bearer st_account_one',
@@ -718,7 +734,7 @@ test('account snapshot route is fenced, refreshed on POST, returns no tokens, an
   })
   assert.equal(cross.status, 403)
   assert.equal(cross.body.reason, 'cross-origin')
-  assert.equal(urls.length, 12)
+  assert.equal(urls.length, 13)
 
   const rebound = await callRoute(mounted.host, path, 'POST', {
     host: 'evil.example:3080',

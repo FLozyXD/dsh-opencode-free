@@ -153,6 +153,12 @@ window.__ModuleLoader__.load({
 			"accounts.cacheWrite": "缓存写入",
 			"accounts.requests": "请求",
 			"accounts.cost": "费用",
+			"accounts.saved": "已节省（估算）",
+			"accounts.savingsTotal": "所有账号节省合计",
+			"accounts.savedToday": "今日",
+			"accounts.savedMonth": "近 30 天",
+			"accounts.savedHint": "DeepSeek 模型按 DeepSeek API 官方高峰价估算，其余按同款 Zen 付费价估算；无参考价格的令牌不计入。",
+			"accounts.unpriced": "未计入估算（无参考价格）的令牌：",
 			"accounts.usageUnavailable": "用量数据不可用",
 			"accounts.quota": "额度",
 			"accounts.quotaNone": "免费层：上游未提供额度接口数据。",
@@ -267,6 +273,12 @@ window.__ModuleLoader__.load({
 			"accounts.cacheWrite": "Cache write",
 			"accounts.requests": "Requests",
 			"accounts.cost": "Cost",
+			"accounts.saved": "Saved (est.)",
+			"accounts.savingsTotal": "Saved across all accounts",
+			"accounts.savedToday": "Today",
+			"accounts.savedMonth": "Last 30 days",
+			"accounts.savedHint": "DeepSeek models use official DeepSeek API peak rates; other models use the paid Zen list price for the same model. Tokens without a reference price are excluded.",
+			"accounts.unpriced": "Tokens excluded from the estimate (no reference price): ",
 			"accounts.usageUnavailable": "Usage data is unavailable",
 			"accounts.quota": "Quota",
 			"accounts.quotaNone": "Free tier: the upstream exposes no quota API data.",
@@ -441,7 +453,8 @@ window.__ModuleLoader__.load({
 			".opf-quota-label{font-weight:500}",
 			".opf-quota-detail{color:#6B6B72}",
 			".opf-account-check{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}",
-			".opf-account-note{margin:6px 0 0;font-size:12px;line-height:1.6;color:#6B6B72}"
+			".opf-account-note{margin:6px 0 0;font-size:12px;line-height:1.6;color:#6B6B72}",
+			".opf-savings{margin-top:12px;padding:10px 12px;border:1px solid #E5E5EA;border-radius:10px;background:#F9F9FB}"
 		].join("\n");
 
 		function ensureStyles() {
@@ -852,7 +865,9 @@ window.__ModuleLoader__.load({
 			var cacheReadTokens = amount(payload.cacheReadTokens);
 			var cacheWriteTokens = amount(payload.cacheWriteTokens);
 			var total = finiteNumber(payload.totalTokens);
-			return {
+			var savedUsage = finiteNumber(payload.savedUsd);
+			var unpricedUsage = finiteNumber(payload.unpricedTokens);
+			var usage = {
 				status: "ok",
 				range: range,
 				requests: amount(payload.requests),
@@ -863,6 +878,9 @@ window.__ModuleLoader__.load({
 				totalTokens: total === null || total < 0 ? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens : total,
 				costUsd: amount(payload.costUsd)
 			};
+			if (savedUsage !== null && savedUsage >= 0) usage.savedUsd = savedUsage;
+			if (unpricedUsage !== null && unpricedUsage >= 0) usage.unpricedTokens = unpricedUsage;
+			return usage;
 		}
 
 		function readAccountDaily(payload) {
@@ -891,7 +909,9 @@ window.__ModuleLoader__.load({
 			var cacheReadTokens = amount(payload.cacheReadTokens);
 			var cacheWriteTokens = amount(payload.cacheWriteTokens);
 			var total = finiteNumber(payload.totalTokens);
-			return {
+			var savedDaily = finiteNumber(payload.savedUsd);
+			var unpricedDaily = finiteNumber(payload.unpricedTokens);
+			var daily = {
 				status: "ok",
 				day: day,
 				requests: amount(payload.requests),
@@ -902,6 +922,9 @@ window.__ModuleLoader__.load({
 				totalTokens: total === null || total < 0 ? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens : total,
 				costUsd: amount(payload.costUsd)
 			};
+			if (savedDaily !== null && savedDaily >= 0) daily.savedUsd = savedDaily;
+			if (unpricedDaily !== null && unpricedDaily >= 0) daily.unpricedTokens = unpricedDaily;
+			return daily;
 		}
 
 		function readAccountQuota(payload) {
@@ -2087,6 +2110,14 @@ window.__ModuleLoader__.load({
 			var chooseAccount = function (id) {
 				return function () { selectAccount(id); };
 			};
+			var savedValue = function (entry) {
+				return entry.savedUsd === undefined ? "—" : formatUsd(entry.savedUsd);
+			};
+			var unpricedNote = function (entry) {
+				if (typeof entry.unpricedTokens !== "number" || entry.unpricedTokens <= 0) return null;
+				return E("p", { className: "opf-account-note" },
+					t("accounts.unpriced") + formatCount(entry.unpricedTokens));
+			};
 			var accountUsageBlock = function (account) {
 				if (account.usage.status !== "ok") {
 					var usageIssue = accountIssueText(t, account.usage);
@@ -2102,7 +2133,8 @@ window.__ModuleLoader__.load({
 						stat(t("accounts.cacheRead"), formatCount(account.usage.cacheReadTokens)),
 						stat(t("accounts.cacheWrite"), formatCount(account.usage.cacheWriteTokens)),
 						stat(t("accounts.requests"), formatCount(account.usage.requests)),
-						stat(t("accounts.cost"), formatUsd(account.usage.costUsd))));
+						stat(t("accounts.saved"), savedValue(account.usage))),
+					unpricedNote(account.usage));
 			};
 			var accountDailyBlock = function (account) {
 				if (!account.daily) return null;
@@ -2120,7 +2152,8 @@ window.__ModuleLoader__.load({
 						stat(t("accounts.cacheRead"), formatCount(account.daily.cacheReadTokens)),
 						stat(t("accounts.cacheWrite"), formatCount(account.daily.cacheWriteTokens)),
 						stat(t("accounts.requests"), formatCount(account.daily.requests)),
-						stat(t("accounts.cost"), formatUsd(account.daily.costUsd))));
+						stat(t("accounts.saved"), savedValue(account.daily))),
+					unpricedNote(account.daily));
 			};
 			var accountQuotaBlock = function (account) {
 				if (account.quota.status === "meters" && account.quota.meters.length > 0) {
@@ -2253,6 +2286,27 @@ window.__ModuleLoader__.load({
 				} else {
 					effectiveText += t("accounts.effectiveNone");
 				}
+				var savedTotals = function (which) {
+					var total = 0;
+					var any = false;
+					var unpriced = 0;
+					for (var si = 0; si < accountSnapshot.accounts.length; si++) {
+						var entry = which === "daily"
+							? accountSnapshot.accounts[si].daily
+							: accountSnapshot.accounts[si].usage;
+						if (!entry || entry.status !== "ok") continue;
+						if (typeof entry.savedUsd === "number" && isFinite(entry.savedUsd)) {
+							total += entry.savedUsd;
+							any = true;
+						}
+						if (typeof entry.unpricedTokens === "number" && entry.unpricedTokens > 0) {
+							unpriced += entry.unpricedTokens;
+						}
+					}
+					return { total: total, any: any, unpriced: unpriced };
+				};
+				var savedMonth = savedTotals("usage");
+				var savedToday = savedTotals("daily");
 				if (accountSnapshot.accounts.length === 0) {
 					accountsBody = E("div", null,
 						E("p", { className: "opf-note" }, t("accounts.empty")));
@@ -2260,7 +2314,21 @@ window.__ModuleLoader__.load({
 					accountsBody = E("div", null,
 						E("div", { className: "opf-account-list" }, autoRow, accountRows),
 						selectedExists ? null : E("p", { className: "opf-account-note" }, t("accounts.selectedMissing")),
-						E("p", { className: "opf-account-note" }, effectiveText));
+						E("p", { className: "opf-account-note" }, effectiveText),
+						E("div", { className: "opf-savings" },
+							E("span", { className: "opf-usage-title" }, t("accounts.savingsTotal")),
+							E("div", { className: "opf-usage-grid" },
+								stat(t("accounts.savedToday"), savedToday.any ? formatUsd(savedToday.total) : "—"),
+								stat(t("accounts.savedMonth"), savedMonth.any ? formatUsd(savedMonth.total) : "—")),
+							E("p", { className: "opf-account-note" }, t("accounts.savedHint")),
+							savedToday.unpriced > 0
+								? E("p", { className: "opf-account-note" },
+									t("accounts.savedToday") + " · " + t("accounts.unpriced") + formatCount(savedToday.unpriced))
+								: null,
+							savedMonth.unpriced > 0
+								? E("p", { className: "opf-account-note" },
+									t("accounts.savedMonth") + " · " + t("accounts.unpriced") + formatCount(savedMonth.unpriced))
+								: null));
 				}
 			}
 			var accountsSection = E("div", { className: "opf-accounts" },
