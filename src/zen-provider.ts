@@ -904,8 +904,9 @@ export const ZEN_FAILURE_GUIDANCE: Record<ZenFailureKind, string> = {
     ZEN_API_KEY_ENV +
     " 設定後重測；不保證能解除拒絕。",
   "unresolved-429":
-    "上游回 429，分不出是匿名額度用盡，還是准入拒絕（上游判定請求不像官方客戶端）。" +
-    "在同一個 IP 用官方 OpenCode 送一次：也失敗就是匿名額度用盡，等重置或換網路；官方成功就是准入拒絕，請回報。" +
+    "上游回 429，原因未判定：可能是匿名或共享出口 IP 的額度在滾動週期內用盡、短期限流，或准入拒絕（上游判定請求不像官方客戶端）。" +
+    "這不能證明所選帳號或總額度已經耗盡。請依回應的 Retry-After 稍後再試；" +
+    "也可在同一個 IP 用官方 OpenCode 送一次：也失敗偏向共享額度用完，官方成功偏向准入拒絕。" +
     "機房或 VPN 的出口 IP 常常已經沒有匿名額度。設定 Zen key（插件 config.apiKey 或 " +
     ZEN_API_KEY_ENV +
     "）可以繼續，但第三方客戶端用 key 只能使用付費模型。",
@@ -914,6 +915,17 @@ export const ZEN_FAILURE_GUIDANCE: Record<ZenFailureKind, string> = {
   "bad-key": "Zen key 無效。檢查 key 是否正確、過期或被撤銷；匿名用量不受影響。",
   unknown: "未知的上游錯誤。稍後重試；仍異常請回報狀態碼與錯誤訊息（不要附上 key）。",
 };
+
+/** A 429 from an OAuth account request is not evidence about the anonymous shared bucket. */
+export const ZEN_ACCOUNT_UNRESOLVED_429_GUIDANCE =
+  "使用 OpenCode 帳號憑證時，上游回 429 且原因未判定：可能是此帳號的免費額度在滾動週期內用盡、短期限流，或准入拒絕。" +
+  "這不能證明帳號的全部額度已耗盡，也不能證明是匿名共享 IP 額度或准入相容性問題。" +
+  "請依回應的 Retry-After 稍後再試；若持續失敗，可在插件設定切換到另一個 OpenCode 帳號，或檢查共用同一出口 IP 的其他客戶端。";
+
+/** A configured Zen key uses a different admission and quota path from the anonymous tier. */
+export const ZEN_KEY_UNRESOLVED_429_GUIDANCE =
+  "使用 Zen API key 時，上游回 429 且原因未判定：可能是短期限流、方案限制，或准入拒絕。" +
+  "這與匿名通道無關，也不能證明方案額度已耗盡。請依回應的 Retry-After 稍後再試，或檢查 key 所屬方案與模型權限。";
 
 const ANON_GATED_PATTERN = /FreeTierError|MissingSessionID|only be used .*OpenCode/i;
 /**
@@ -1807,7 +1819,7 @@ export function patchCompatDirectTransport(getSessionId: SessionGetter = () => u
           `${identitySummary(new Headers(processed.headers as HeadersInit | undefined), "compat")} ${shapeSummary(ctx, options)}`,
         );
         const out = origStream(model as never, ctx as never, processed as never);
-        return withGuidance(out as object, gate, recorder);
+        return withGuidance(out as object, gate, recorder, key);
       };
     };
     registerApiProvider(
@@ -2236,17 +2248,35 @@ function appendUnclassifiedDetail<T extends Record<string, unknown>>(
 }
 
 /**
- * DSH files a failure by its message, and retries a 429 as RATE_LIMIT up to
- * five times. An unresolved 429 carries the upstream's own "usage limit
- * reached", which DSH files as QUOTA and does not retry: a retry cannot fix an
- * exhausted bucket or an admission refusal, and spends what the IP shares.
+ * Pick guidance for the credential that actually sent the failed request.
+ * An OAuth account and a Zen key do not share the anonymous IP bucket, so
+ * anonymous-tier advice answers the wrong question for them.
  */
-function guidanceMessage(kind: Exclude<ZenFailureKind, "unknown">, status: string | undefined): string {
-  const upstream = kind === "unresolved-429" ? `上游 HTTP ${status}：usage limit reached` : `上游 HTTP ${status}`;
-  return `${ZEN_FAILURE_GUIDANCE[kind]}（${upstream}）`;
+function unresolved429Guidance(key: unknown): string {
+  const text = typeof key === "string" ? key.trim() : "";
+  if (isOpenCodeAccountToken(text)) return ZEN_ACCOUNT_UNRESOLVED_429_GUIDANCE;
+  if (text !== "" && text !== ANONYMOUS_KEY) return ZEN_KEY_UNRESOLVED_429_GUIDANCE;
+  return ZEN_FAILURE_GUIDANCE["unresolved-429"];
 }
 
-export function mapTransportErrorToGuidance<T>(result: T, recorder?: TransportRecorder): T {
+/**
+ * DSH classifies a failure by its message. Do not fabricate "usage limit
+ * reached" for an unresolved 429: upstream sends FreeUsageLimitError for an
+ * exhausted bucket, a short rate limit, and an admission refusal, and that
+ * wording makes DSH report QUOTA even when the account's quota is not spent.
+ * Keep the real status and error type; DSH files a plain 429 as RATE_LIMIT and
+ * still respects a long providerRetryAfterMs instead of retrying immediately.
+ */
+function guidanceMessage(kind: Exclude<ZenFailureKind, "unknown">, status: string | undefined, key?: unknown): string {
+  const detail =
+    kind === "unresolved-429"
+      ? `上游 HTTP ${status}（FreeUsageLimitError，原因未判定）`
+      : `上游 HTTP ${status}`;
+  const guidance = kind === "unresolved-429" ? unresolved429Guidance(key) : ZEN_FAILURE_GUIDANCE[kind];
+  return `${guidance}（${detail}）`;
+}
+
+export function mapTransportErrorToGuidance<T>(result: T, recorder?: TransportRecorder, key?: unknown): T {
   if (!result || typeof result !== "object") return result;
   const rec = result as Record<string, unknown>;
   if (rec.stopReason !== "error" || typeof rec.errorMessage !== "string") return result;
@@ -2254,10 +2284,10 @@ export function mapTransportErrorToGuidance<T>(result: T, recorder?: TransportRe
   if (!m) return appendUnclassifiedDetail(rec, rec.errorMessage, recorder) as T;
   const kind = classifyZenFailure(Number(m[1] ?? m[2]), m[3] ?? "");
   if (kind === "unknown") return appendUnclassifiedDetail(rec, rec.errorMessage, recorder) as T;
-  return { ...rec, errorMessage: guidanceMessage(kind, m[1] ?? m[2]) } as T;
+  return { ...rec, errorMessage: guidanceMessage(kind, m[1] ?? m[2], key) } as T;
 }
 
-function mapEventErrorToGuidance<T>(event: T, recorder?: TransportRecorder): T {
+function mapEventErrorToGuidance<T>(event: T, recorder?: TransportRecorder, key?: unknown): T {
   if (!event || typeof event !== "object") return event;
   const rec = event as Record<string, unknown>;
   if (rec.type !== "error") return event;
@@ -2271,10 +2301,15 @@ function mapEventErrorToGuidance<T>(event: T, recorder?: TransportRecorder): T {
   if (kind === "unknown") {
     return { ...rec, error: appendUnclassifiedDetail(inner, inner.errorMessage, recorder) } as T;
   }
-  return { ...rec, error: { ...inner, errorMessage: guidanceMessage(kind, m[1] ?? m[2]) } } as T;
+  return { ...rec, error: { ...inner, errorMessage: guidanceMessage(kind, m[1] ?? m[2], key) } } as T;
 }
 
-function withGuidance<T extends object>(stream: T, restoration?: CallRestoration, recorder?: TransportRecorder): T {
+function withGuidance<T extends object>(
+  stream: T,
+  restoration?: CallRestoration,
+  recorder?: TransportRecorder,
+  key?: unknown,
+): T {
   return new Proxy(stream, {
     get(target, prop, _receiver) {
       if (prop === "result") {
@@ -2282,7 +2317,7 @@ function withGuidance<T extends object>(stream: T, restoration?: CallRestoration
         return async () => {
           const result = await inner.call(target);
           if (restoration) restoreAdmissionCalls(result, restoration);
-          return mapTransportErrorToGuidance(result, recorder);
+          return mapTransportErrorToGuidance(result, recorder, key);
         };
       }
       if (prop === Symbol.asyncIterator) {
@@ -2311,11 +2346,11 @@ function withGuidance<T extends object>(stream: T, restoration?: CallRestoration
             if (incomplete.size > 0 || pending.length > 0) {
               pending.push(event);
               if (incomplete.size > 0) continue;
-              for (const held of pending) yield mapEventErrorToGuidance(held, recorder);
+              for (const held of pending) yield mapEventErrorToGuidance(held, recorder, key);
               pending.length = 0;
               continue;
             }
-            yield mapEventErrorToGuidance(event, recorder);
+            yield mapEventErrorToGuidance(event, recorder, key);
           }
           if (pending.length > 0) throw new Error("Unresolved unavailable admission tool name; no host execution is permitted.");
         };
@@ -2451,7 +2486,7 @@ export function zenProvider(
       const key = (options as { apiKey?: unknown } | undefined)?.apiKey;
       const gate = applyAnonymousToolGate(swapCompactionPrompt(toTranscript(context), key), key);
       const { processed, recorder } = requestOptions(model, options, gate.context);
-      return withGuidance(provider.stream(model, gate.context, processed), gate, recorder);
+      return withGuidance(provider.stream(model, gate.context, processed), gate, recorder, key);
     },
     streamSimple(model, context, options) {
       const key = (options as { apiKey?: unknown } | undefined)?.apiKey;
@@ -2464,6 +2499,7 @@ export function zenProvider(
         }),
         gate,
         recorder,
+        key,
       );
     },
   };
