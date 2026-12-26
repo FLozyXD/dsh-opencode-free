@@ -8,6 +8,9 @@ export function childEnv(base, { home, redirect } = {}) {
   const env = { ...base }
   for (const name of REMOVED) delete env[name]
   env.DSH_HOME = home
+  // Keep replay anonymous and hermetic: never read the developer's OpenCode account
+  // database, which would enable local-account 429 recovery and spend different quota.
+  env.OPENCODE_DB_PATH = `${home}/no-opencode-accounts.db`
   if (redirect !== undefined) {
     env.NODE_EXTRA_CA_CERTS = redirect.ca
     env.NODE_OPTIONS = `--require ${redirect.preload}`
