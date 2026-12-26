@@ -14,6 +14,8 @@ import {
   readOpenCodeAccountRecords,
 } from "./opencode-account.js";
 import type { OpenCodeAccountRecord } from "./opencode-account.js";
+import { estimateSavedUsage } from "./zen-pricing.js";
+import type { PriceBook, TokenUsage } from "./zen-pricing.js";
 
 export const OPENCODE_USAGE_RANGE = "30d" as const;
 export type OpenCodeUsageRange = typeof OPENCODE_USAGE_RANGE;
@@ -65,6 +67,10 @@ export interface OpenCodeAccountUsage {
   readonly cacheWriteTokens?: number;
   readonly totalTokens?: number;
   readonly costUsd?: number;
+  /** Estimated value of these tokens at official DeepSeek API or paid Zen list prices. */
+  readonly savedUsd?: number;
+  /** Tokens of models with no reference price, excluded from savedUsd. */
+  readonly unpricedTokens?: number;
 }
 
 /** Today's part of the usage export, starting at 00:00 UTC (~03:00 MSK). */
@@ -80,6 +86,10 @@ export interface OpenCodeAccountDailyUsage {
   readonly cacheWriteTokens?: number;
   readonly totalTokens?: number;
   readonly costUsd?: number;
+  /** Estimated value of today's tokens at official DeepSeek API or paid Zen list prices. */
+  readonly savedUsd?: number;
+  /** Today's tokens of models with no reference price. */
+  readonly unpricedTokens?: number;
 }
 
 export interface OpenCodeBudgetMeter {
@@ -161,6 +171,8 @@ export interface OpenCodeAccountUsageDeps {
   readonly timeoutMs?: number;
   readonly readAccounts?: (options?: { readonly force?: boolean }) => readonly OpenCodeAccountRecord[];
   readonly checkAccount?: OpenCodeAccountChecker;
+  /** Supplies paid reference prices for the saved-value estimate. */
+  readonly priceBook?: PriceBook;
 }
 
 type CallResult =
@@ -170,6 +182,10 @@ type CallResult =
 interface UsageDataset {
   readonly usage: OpenCodeAccountUsage;
   readonly daily: OpenCodeAccountDailyUsage;
+  /** Per-model totals behind `usage`, when the export carries a model column. */
+  readonly byModel?: ReadonlyMap<string, TokenUsage>;
+  /** Per-model totals behind `daily`. */
+  readonly dailyByModel?: ReadonlyMap<string, TokenUsage>;
 }
 
 interface Dataset extends UsageDataset {
@@ -366,6 +382,24 @@ function validDay(day: string): boolean {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
 }
 
+function addModelTokens(
+  map: Map<string, TokenUsage>,
+  model: string,
+  values: Pick<
+    TokenUsage,
+    "inputTokens" | "outputTokens" | "cacheReadTokens" | "cacheWrite5mTokens" | "cacheWrite1hTokens"
+  >,
+): void {
+  const previous = map.get(model);
+  map.set(model, {
+    inputTokens: (previous?.inputTokens ?? 0) + values.inputTokens,
+    outputTokens: (previous?.outputTokens ?? 0) + values.outputTokens,
+    cacheReadTokens: (previous?.cacheReadTokens ?? 0) + values.cacheReadTokens,
+    cacheWrite5mTokens: (previous?.cacheWrite5mTokens ?? 0) + values.cacheWrite5mTokens,
+    cacheWrite1hTokens: (previous?.cacheWrite1hTokens ?? 0) + values.cacheWrite1hTokens,
+  });
+}
+
 function parseUsageCsv(text: string, now: number): UsageDataset {
   const rows = parseCsv(text);
   if (rows === undefined || rows.length === 0) return invalidUsageDataset(now);
@@ -397,6 +431,9 @@ function parseUsageCsv(text: string, now: number): UsageDataset {
     if (found === undefined) return invalidUsageDataset(now);
     at[name] = found;
   }
+  const modelCol = index.get("model");
+  const byModel = modelCol === undefined ? undefined : new Map<string, TokenUsage>();
+  const dailyByModel = modelCol === undefined ? undefined : new Map<string, TokenUsage>();
   const today = utcDay(now);
   let requests = 0;
   let inputTokens = 0;
@@ -455,6 +492,27 @@ function parseUsageCsv(text: string, now: number): UsageDataset {
     cacheWrite5m += values.cacheWrite5m;
     cacheWrite1h += values.cacheWrite1h;
     costUsd += values.costUsd;
+    // Only zero-cost rows count as saved. A paid row's tokens were actually
+    // billed, so pricing them at their own list price is not a saving.
+    if (values.costUsd <= 0 && byModel !== undefined && modelCol !== undefined) {
+      const model = (cells[modelCol] ?? "").trim();
+      addModelTokens(byModel, model, {
+        inputTokens: values.inputTokens,
+        outputTokens: values.outputTokens,
+        cacheReadTokens: values.cacheReadTokens,
+        cacheWrite5mTokens: values.cacheWrite5m,
+        cacheWrite1hTokens: values.cacheWrite1h,
+      });
+      if (rowDay === today && dailyByModel !== undefined) {
+        addModelTokens(dailyByModel, model, {
+          inputTokens: values.inputTokens,
+          outputTokens: values.outputTokens,
+          cacheReadTokens: values.cacheReadTokens,
+          cacheWrite5mTokens: values.cacheWrite5m,
+          cacheWrite1hTokens: values.cacheWrite1h,
+        });
+      }
+    }
     if (rowDay === today) {
       dailyRequests += values.requests;
       dailyInput += values.inputTokens;
@@ -490,6 +548,8 @@ function parseUsageCsv(text: string, now: number): UsageDataset {
       totalTokens: Math.round(dailyInput + dailyOutput + dailyRead + dailyCacheWrite),
       costUsd: Math.round(dailyCost * 1_000_000) / 1_000_000,
     },
+    ...(byModel === undefined ? {} : { byModel }),
+    ...(dailyByModel === undefined ? {} : { dailyByModel }),
   };
 }
 
@@ -663,6 +723,7 @@ function datasetFor(
   account: OpenCodeAccountRecord,
   now: number,
   timeoutMs: number,
+  priceBook: PriceBook | undefined,
 ): Promise<Dataset> {
   const usable = isOpenCodeAccountUsable(account, now);
   if (!usable) {
@@ -676,7 +737,25 @@ function datasetFor(
   return Promise.all([
     fetchUsage(fetchImpl, account, now, timeoutMs),
     fetchQuota(fetchImpl, account, timeoutMs),
-  ]).then(([usage, quota]) => ({ ...usage, quota }));
+    priceBook === undefined ? Promise.resolve(null) : priceBook.prices().catch(() => null),
+  ]).then(([usage, quota, prices]) => {
+    if (priceBook === undefined) return { ...usage, quota };
+    const stamp = (
+      entry: OpenCodeAccountUsage | OpenCodeAccountDailyUsage,
+      byModel: ReadonlyMap<string, TokenUsage> | undefined,
+    ): OpenCodeAccountUsage | OpenCodeAccountDailyUsage => {
+      if (entry.status !== "ok" || byModel === undefined) return entry;
+      const estimate = estimateSavedUsage(byModel, prices);
+      if (estimate === null) return entry;
+      return { ...entry, savedUsd: estimate.savedUsd, unpricedTokens: estimate.unpricedTokens };
+    };
+    return {
+      ...usage,
+      usage: stamp(usage.usage, usage.byModel) as OpenCodeAccountUsage,
+      daily: stamp(usage.daily, usage.dailyByModel) as OpenCodeAccountDailyUsage,
+      quota,
+    };
+  });
 }
 
 function summaryOf(
@@ -725,7 +804,7 @@ export function createOpenCodeAccountService(deps: OpenCodeAccountUsageDeps = {}
       const running = inflight.get(account.id);
       if (running !== undefined) return running;
     }
-    const pending = datasetFor(fetchImpl, account, at, timeoutMs).then((dataset) => {
+    const pending = datasetFor(fetchImpl, account, at, timeoutMs, deps.priceBook).then((dataset) => {
       cache.set(account.id, { at, dataset });
       return dataset;
     });

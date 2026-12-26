@@ -123,12 +123,14 @@ async function renderCard({
   routes = null,
   value = null,
   onSet = null,
+  configForms = true,
+  scopeStatus = 'ready',
 } = {}) {
   hookCells = []
   const setCalls = []
   let scopeValue = { hiddenModels: hidden, ...(value ?? {}) }
   const scope = {
-    getSnapshot: () => ({ status: 'ready', value: scopeValue }),
+    getSnapshot: () => ({ status: scopeStatus, value: scopeValue }),
     set: async (key, next) => {
       setCalls.push({ key, value: next })
       if (onSet !== null) return await onSet(key, next)
@@ -142,7 +144,7 @@ async function renderCard({
     get: (key) =>
       key === 'locale' ? { getSnapshot: () => ({ active: locale }), subscribe: () => () => {} } : undefined,
     inject: (deps, fn) => {
-      if (deps.includes('configForms')) fn({ configForms: { get: () => scope } })
+      if (deps.includes('configForms') && configForms) fn({ configForms: { get: () => scope } })
     },
     effect: (fn) => {
       try {
@@ -182,7 +184,7 @@ async function renderCard({
   globalThis.fetch = async (url, init) => {
     const method = (init && init.method) || 'GET'
     calls.push({ url: String(url), method })
-    if (routes !== null) return routes({ url: String(url), method })
+    if (routes !== null) return routes({ url: String(url), method, init })
     return { ok: true, json: async () => snapshot }
   }
   // Timers are captured so polling is deterministic: the test fires them.
@@ -447,10 +449,8 @@ test('a probe round paints the capsule, the counter and a badge per row', async 
       mid.texts.some((t) => t.includes('等待中')),
       'queued rows wait',
     )
-    // Capability badges stay on screen mid-round. They used to step aside and
-    // come back at the end, so every row lost its identity exactly while the
-    // reader waited to find out what it was — and came back looking different
-    // for reasons that had nothing to do with the model.
+    // Capability badges stay on screen mid-round, so a row keeps its identity while the reader
+    // waits.
     const rowLabels = (tree) =>
       [...walk(tree)].filter(
         (n) => n.tag === 'label' && String(n.props?.className).split(' ').includes('opf-row'),
@@ -648,13 +648,9 @@ test('a refused round accuses no model: grey rows, one banner, separate count', 
 })
 
 test('a re-confirmed death is not announced as a removal that just happened', async () => {
-  // The reported bug, verbatim from the 2026-09-30 03:31:17 round:
-  // `deepseek-v4-flash-free` had been judged dead four hours earlier (23:30:17)
-  // and had already left the list. The round re-asked it, upstream said the
-  // same thing, and the card filed that under "本轮下架" — telling the reader a
-  // model had just been taken away when nothing had changed since the night
-  // before. The backend now says which kind of dead it is; the card must keep
-  // the two apart.
+  // A model judged dead hours earlier has already left the list. When a round re-asks it and
+  // upstream says the same thing, nothing was just removed, so it must not be filed under
+  // "本轮下架". The backend says which kind of dead it is; the card must keep the two apart.
   const round = {
     running: false,
     total: 2,
@@ -758,12 +754,9 @@ test("a refused round names the upstream, never the reader's network", async () 
 })
 
 test('the untrusted-round note promises only what the code enforces', async () => {
-  // The round-level note used to end "模型显示保持不变" — a global claim about
-  // every model. What the catalogue actually enforces (src/catalog.ts) is
-  // narrower and specific: an inconclusive outcome writes no verdict, so THOSE
-  // models keep their visibility; a `dead` earned by sweeping both channels is
-  // still recorded inside the very same round. The note now says the enforced
-  // half, so it cannot be caught out by a mixed round.
+  // The round-level note claims only what `runProbeRound` (src/catalog-round.ts) enforces: an
+  // inconclusive outcome writes no verdict, so THOSE models keep their visibility, while a
+  // `dead` earned by sweeping both channels is still recorded in the very same round.
   const untrusted = { ...SNAPSHOT, probeInconclusive: true }
   const mounted = await renderCard({
     hidden: [],
@@ -892,10 +885,7 @@ test('a live round is followed: the pill counts down and rows report progress', 
       opening.texts.some((t) => t.includes('等待中')),
       'and the ones not asked yet are queued',
     )
-    // Capability badges stay put. A round used to take them away and hand them
-    // back, so every row lost its identity exactly while the reader waited to
-    // find out what it was, then came back looking different for reasons that
-    // had nothing to do with the model.
+    // Capability badges stay put for the whole round, so a row keeps its identity.
     assert.ok(
       opening.texts.some((t) => t.includes('视觉')),
       'the vision badge survives the round',
@@ -955,10 +945,9 @@ test('switched-on models are pinned to the top, each group still alphabetical', 
 })
 
 test('a model outside the round wears no probe badge at all', async () => {
-  // A round only asks about the models the user has switched ON. The panel used
-  // to call every untouched row "waiting", which promises a round that will
-  // never reach it — a model the user deliberately switched off was announced
-  // as queued. Only the server knows the round's scope, so it sends it.
+  // A round only asks about the models the user has switched ON. Calling every untouched row
+  // "waiting" would promise a round that never reaches it. Only the server knows the round's
+  // scope, so it sends it.
   const live = {
     running: true,
     total: 1,
@@ -1152,15 +1141,12 @@ test('a fetched list that names no free model reads as empty, not as unfetched',
 })
 
 test('the manual round closes on the poll, not on the POST that started it', async () => {
-  // The POST used to stay open for the whole round. It now answers as soon as
-  // the round is accepted, which moves two jobs onto the poll chain: noticing
-  // that the round ENDED, and releasing the busy button. The trap is the first
-  // poll — the host reports `running: false` until the round has actually
-  // started, and a client that reads that as "finished" ends the round it just
-  // asked for, freezing the progress area and leaving a live round invisible.
-  //
-  // Phases are set by the test rather than counted: how many reads land before
-  // an assertion is a property of the harness, not of the behaviour.
+  // The POST answers as soon as the round is accepted, so the poll chain has to notice that the
+  // round ENDED and release the busy button. The trap is the first poll: the host reports
+  // `running: false` until the round has actually started, and a client that reads that as
+  // "finished" ends the round it just asked for. Phases are set by the test rather than
+  // counted: how many reads land before an assertion is a property of the harness, not of the
+  // behaviour.
   const preRound = {
     running: false,
     total: 0,
@@ -1238,11 +1224,8 @@ test('the manual round closes on the poll, not on the POST that started it', asy
 })
 
 test('every palette colour meets WCAG AA against the card', async () => {
-  // Audit 2026-09-30: all 26 text colours were measured with the WCAG 2.1
-  // relative-luminance formula and NONE reached 4.5:1 — including the probe
-  // outcome badges and the "these models could not be measured" banner, i.e.
-  // exactly the dense, must-read part of the panel. Colours were darkened; this
-  // test exists so a future theme change cannot silently regress them.
+  // Every text colour must reach WCAG 2.1's 4.5:1 contrast, including the probe outcome badges
+  // and the "these models could not be measured" banner.
   const css = String(CSS_TEXT)
   const rules = [...css.matchAll(/\.(opf-[a-z-]+)\{[^}]*color:(#[0-9A-Fa-f]{6})/g)]
   assert.ok(rules.length > 20, `the palette is actually being read (${rules.length} rules)`)
@@ -1277,17 +1260,10 @@ test('every palette colour meets WCAG AA against the card', async () => {
 })
 
 test('unmounting mid-round stops the poll chain', async () => {
-  // Audit 2026-09-30: `pollTimer` / `pollActive` / `awaitingRound` were function
-  // body `var`s. Every render produced fresh ones, while the `useEffect([])`
-  // cleanup captured the FIRST render's copy — so unmounting cleared a variable
-  // that was always null, and the timer the click had actually created kept
-  // firing `GET /api/probe` every 800ms against a component that no longer
-  // existed. React 18 discards a setState on an unmounted tree without even a
-  // warning, so it produced no symptom at all.
-  //
-  // The old suite could not see this: every test disposed AFTER the round had
-  // finished, never while `running: true`. Mutating the cleanup into a no-op
-  // left 18/18 green.
+  // The poll timer must survive re-renders in refs: the `useEffect([])` cleanup captures the
+  // FIRST render's variables, so a plain `var` leaves the real timer polling `GET /api/probe`
+  // after unmount. React 18 discards the late setState without a warning, so only a card
+  // unmounted while `running: true` shows it.
   const live = {
     running: true,
     total: 2,
@@ -1313,9 +1289,9 @@ test('unmounting mid-round stops the poll chain', async () => {
   await mounted.fireTimers()
   assert.ok(probeGets > 0, 'the chain is running while the card is mounted')
 
-  // The card goes away mid-round — the case that used to leak. unmount() runs the
-  // useEffect cleanups (dispose() only restores the global stubs, and calling it
-  // while the chain is live would hand the chain the REAL setTimeout back).
+  // The card goes away mid-round. unmount() runs the useEffect cleanups (dispose() only
+  // restores the global stubs, and calling it while the chain is live would hand the chain the
+  // REAL setTimeout back).
   mounted.unmount()
   const atUnmount = probeGets
   await mounted.fireTimers()
@@ -1326,16 +1302,11 @@ test('unmounting mid-round stops the poll chain', async () => {
 })
 
 test('a watched automatic round re-reads the catalogue when it ends', async () => {
-  // The reload after a finished round used to run only for a round a click had
-  // awaited. An automatic round — the daily one, or the lazy read that starts
-  // one — left the card holding the metadata it loaded at mount: a stale "last
-  // probed" time and stale inconclusive wording, until the page was reopened
-  //.
-  //
-  // The card is mounted while the round is ALREADY running, which is how a page
-  // opened during the daily round meets it. The catalogue answers differently
-  // before and after the round ends, so what the card SHOWS is the evidence —
-  // counting requests would only measure this harness's own mount loop.
+  // The card reloads after any finished round, not only one a click awaited, or an automatic
+  // round would leave a stale "last probed" time on screen. The card is mounted while the round
+  // is ALREADY running, which is how a page opened during the daily round meets it. The
+  // catalogue answers differently before and after the round ends, so what the card SHOWS is
+  // the evidence; counting requests would only measure this harness's own mount loop.
   const live = {
     running: true,
     total: 3,
@@ -1561,7 +1532,9 @@ const ACCOUNT_SNAPSHOT = {
         cacheReadTokens: 2500,
         cacheWriteTokens: 100,
         totalTokens: 4600,
-        costUsd: 1.2345,
+        costUsd: 9.99,
+        savedUsd: 1.2345,
+        unpricedTokens: 123,
       },
       daily: {
         status: 'ok',
@@ -1572,7 +1545,9 @@ const ACCOUNT_SNAPSHOT = {
         cacheReadTokens: 300,
         cacheWriteTokens: 5,
         totalTokens: 425,
-        costUsd: 0.42,
+        costUsd: 9.99,
+        savedUsd: 0.42,
+        unpricedTokens: 0,
       },
       quota: {
         status: 'meters',
@@ -1612,7 +1587,9 @@ const ACCOUNT_SNAPSHOT = {
         cacheReadTokens: 15,
         cacheWriteTokens: 0,
         totalTokens: 30,
-        costUsd: 0,
+        costUsd: 0.77,
+        savedUsd: 0.5,
+        unpricedTokens: 0,
       },
       daily: {
         status: 'ok',
@@ -1623,7 +1600,9 @@ const ACCOUNT_SNAPSHOT = {
         cacheReadTokens: 0,
         cacheWriteTokens: 0,
         totalTokens: 0,
-        costUsd: 0,
+        costUsd: 0.11,
+        savedUsd: 0.13,
+        unpricedTokens: 0,
       },
       quota: { status: 'none', meters: [] },
     },
@@ -1710,15 +1689,36 @@ test('the account section lists local accounts with selection, usage and quota m
     assert.ok(expired.text.includes('已过期'), 'expired credentials are labelled')
     assert.ok(bad.text.includes('不可用'), 'unusable credentials are labelled')
 
-    for (const stat of ['4,600', '1,200', '800', '2,500', '100', '1,234', '$1.23', '$0']) {
+    for (const stat of ['4,600', '1,200', '800', '2,500', '100', '1,234', '$1.23', '$0.5', '$0.55', '$1.73']) {
       assert.ok(texts.includes(stat), `usage stat ${stat} renders`)
     }
-    assert.ok(texts.includes('近 30 天用量') && texts.includes('总令牌') && texts.includes('费用'))
+    assert.ok(
+      texts.includes('近 30 天用量') && texts.includes('总令牌') && texts.includes('已节省（估算）'),
+      'the actual cost label is replaced by estimated savings',
+    )
+    assert.ok(
+      texts.includes(
+        'DeepSeek 模型按 DeepSeek API 官方高峰价估算，其余按同款 Zen 付费价估算；无参考价格的令牌不计入。',
+      ),
+      'the estimate explains the DeepSeek official and Zen reference prices',
+    )
+    assert.ok(!texts.includes('费用'), 'the billed-cost label is not rendered')
+    assert.ok(!texts.includes('$9.99') && !texts.includes('$0.77') && !texts.includes('$0.11'), 'billed costs are not shown')
+    assert.ok(texts.includes('所有账号节省合计'), 'cross-account savings summary renders')
+    assert.ok(texts.includes('今日') && texts.includes('近 30 天'), 'summary covers today and 30 days')
+    assert.ok(
+      texts.includes('未计入估算（无参考价格）的令牌：123'),
+      'per-account unpriced tokens are called out',
+    )
+    assert.ok(
+      texts.some((t) => t.includes('近 30 天 · 未计入估算（无参考价格）的令牌：123')),
+      'the summary also reports unpriced tokens',
+    )
     assert.ok(
       texts.includes('今日用量（自约 03:00 MSK 起）'),
       'daily usage starts at the UTC day boundary (about 03:00 MSK)',
     )
-    for (const stat of ['425', '80', '40', '300', '5', '12', '$0.42']) {
+    for (const stat of ['425', '80', '40', '300', '5', '12', '$0.42', '$0.13', '$0.55']) {
       assert.ok(texts.includes(stat), `daily usage stat ${stat} renders`)
     }
     assert.ok(texts.includes('今日用量不可用 · 凭据已过期'), 'unavailable daily usage names the reason')
@@ -1827,7 +1827,8 @@ test('refreshing usage POSTs to the accounts route and adopts new data or keeps 
               ...account.usage,
               totalTokens: 9876,
               requests: 4321,
-              costUsd: 9.8765,
+              costUsd: 4.4444,
+              savedUsd: 9.8765,
             },
           }
         : account,
@@ -1862,6 +1863,8 @@ test('refreshing usage POSTs to the accounts route and adopts new data or keeps 
       'refresh posts to the same accounts route',
     )
     assert.ok(view.texts.includes('9,876') && view.texts.includes('4,321') && view.texts.includes('$9.88'))
+    assert.ok(view.texts.includes('$10.38'), 'the cross-account summary updates after a refresh')
+    assert.ok(!view.texts.includes('$4.44'), 'the refreshed billed cost is not shown')
     assert.ok(!view.texts.includes('4,600'), 'the older totals are replaced')
 
     phase = 'fail'
@@ -2070,10 +2073,129 @@ test('account labels follow the English locale', async () => {
     assert.ok(texts.some((text) => text.includes('Rate limited · HTTP 429')))
     assert.ok(texts.some((text) => text.includes('IP 198.51.100.23')))
     assert.ok(texts.includes('Total tokens'))
+    assert.ok(texts.includes('Saved (est.)'))
+    assert.ok(texts.includes('Saved across all accounts'))
+    assert.ok(
+      texts.includes(
+        'DeepSeek models use official DeepSeek API peak rates; other models use the paid Zen list price for the same model. Tokens without a reference price are excluded.',
+      ),
+    )
+    assert.ok(texts.includes('Tokens excluded from the estimate (no reference price): 123'))
     assert.ok(texts.includes('Free tier: the upstream exposes no quota API data.'))
     assert.ok(texts.includes('In use: one@example.com · acct-one'))
     assert.ok(!texts.includes('OpenCode 账号'), 'no Chinese account copy leaks into en')
     assert.ok(!texts.includes('总令牌'))
+  } finally {
+    mounted.dispose()
+  }
+})
+
+test('an unavailable settings scope (relay address grant) still renders models and accounts read-only', async () => {
+  const mounted = await renderCard({
+    configForms: false,
+    routes: accountRoute(ACCOUNT_SNAPSHOT),
+  })
+  try {
+    const { texts, inputs } = collect(mounted.rerender())
+    assert.ok(texts.includes('space-bunny-free'), 'the model list renders without configForms')
+    assert.ok(texts.includes('one@example.com'), 'the account list renders without configForms')
+    assert.ok(
+      texts.some((text) => text.includes('当前连接无法写入插件设置')),
+      'the read-only notice explains why writes are unavailable',
+    )
+    const switches = inputs.filter((input) => input.props.type === 'checkbox')
+    assert.ok(switches.length > 0, 'model switches are present')
+    assert.ok(switches.every((input) => input.props.disabled === true), 'model switches are disabled')
+    const radios = inputs.filter((input) => input.props.type === 'radio')
+    assert.ok(radios.length > 0, 'account radios are present')
+    assert.ok(radios.every((input) => input.props.disabled === true), 'account radios are disabled')
+  } finally {
+    mounted.dispose()
+  }
+})
+
+test('without configForms, switches and account selection write through the plugin settings route', async () => {
+  let settings = {
+    available: true,
+    hiddenModels: ['big-pickle'],
+    openCodeAccountId: 'acct-one',
+  }
+  const posts = []
+  const routes = ({ url, method, init }) => {
+    if (url.endsWith('/api/settings')) {
+      if (method === 'POST') {
+        const body = JSON.parse(init.body)
+        posts.push(body)
+        settings = { ...settings, ...body }
+      }
+      return { ok: true, json: async () => settings }
+    }
+    if (url.endsWith('/api/accounts')) return { ok: true, json: async () => ACCOUNT_SNAPSHOT }
+    return { ok: true, json: async () => SNAPSHOT }
+  }
+  const rows = (tree) =>
+    [...walk(tree)].filter(
+      (n) => n.tag === 'label' && String(n.props?.className).split(' ').includes('opf-row'),
+    )
+  const rowFor = (tree, id) =>
+    rows(tree).find((row) => [...walk(row)].some((node) => node.text === id))
+  const accountPick = (tree, email) =>
+    [...walk(tree)].find(
+      (n) =>
+        n.tag === 'label' &&
+        String(n.props?.className).split(' ').includes('opf-account-pick') &&
+        [...walk(n)].some((node) => node.text === email),
+    )
+  const mounted = await renderCard({ configForms: false, routes })
+  try {
+    const first = mounted.rerender()
+    const firstTexts = collect(first).texts
+    assert.ok(firstTexts.includes('space-bunny-free'), 'the model list renders without configForms')
+    assert.ok(
+      !firstTexts.some((text) => text.includes('当前连接无法写入插件设置')),
+      'the read-only notice is gone once the plugin settings route answers',
+    )
+    const firstInputs = collect(first).inputs
+    assert.ok(
+      firstInputs.filter((input) => input.props.type === 'checkbox').every((input) => input.props.disabled !== true),
+      'model switches are live through the settings route',
+    )
+    assert.ok(
+      firstInputs.filter((input) => input.props.type === 'radio').every((input) => input.props.disabled !== true),
+      'account radios are live through the settings route',
+    )
+    assert.equal(
+      [...walk(rowFor(first, 'big-pickle'))].find((n) => n.tag === 'input').props.checked,
+      false,
+      'the fallback snapshot hides big-pickle',
+    )
+
+    const toggle = [...walk(rowFor(first, 'space-bunny-free'))].find((n) => n.tag === 'input')
+    toggle.props.onChange()
+    await mounted.fireTimers()
+    assert.ok(
+      posts.some((body) => Array.isArray(body.hiddenModels) && body.hiddenModels.includes('space-bunny-free')),
+      'toggling a model posts hiddenModels to /api/settings',
+    )
+    assert.equal(
+      [...walk(rowFor(mounted.rerender(), 'space-bunny-free'))].find((n) => n.tag === 'input').props.checked,
+      false,
+      'the switch reflects the accepted write',
+    )
+
+    const pick = accountPick(mounted.rerender(), 'two@example.com')
+    assert.ok(pick, 'the second account renders')
+    const pickInput = [...walk(pick)].find((n) => n.tag === 'input')
+    pickInput.props.onChange()
+    await mounted.fireTimers()
+    assert.ok(
+      posts.some((body) => body.openCodeAccountId === 'acct-two'),
+      'choosing an account posts openCodeAccountId to /api/settings',
+    )
+    assert.ok(
+      collect(mounted.rerender()).inputs.filter((input) => input.props.type === 'radio').some((input) => input.props.checked),
+      'the chosen account is reflected in the radios',
+    )
   } finally {
     mounted.dispose()
   }

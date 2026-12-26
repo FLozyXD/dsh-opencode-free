@@ -4,8 +4,8 @@ import {
   ACCOUNT_CHECK_MAX_TOKENS,
   checkAccountAccess,
   probeModel,
-  zenProvider,
-} from '../src/zen-provider.ts'
+} from '../src/zen-probe.ts'
+import { zenProvider } from '../src/zen-provider.ts'
 
 const okSse = [
   'data: {"choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}]}',

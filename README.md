@@ -62,7 +62,7 @@ key.
 
 | Requirement | Version |
 |---|---|
-| DeepSeek Harness | `0.3.0-rc.2` (exact) |
+| DeepSeek Harness | `0.3.0-rc.5` (exact) |
 | Node.js | `^22.19.0` or `>=24.0.0` |
 
 Each release supports exactly one DSH version. Do not ignore peer dependency
@@ -76,7 +76,7 @@ Check your DSH version, then install the pinned package:
 
 ```sh
 dsh --version
-dsh plugin --profile web add dsh-opencode-free@0.8.0
+dsh plugin --profile web add dsh-opencode-free@0.10.0
 ```
 
 Replace `web` with your target profile. If already installed, use the update
@@ -108,7 +108,9 @@ cache recovery, and key verification.
 
 The model picker shows the current catalogue rather than a fixed model list.
 Context sizes, image support, and reasoning levels come from each model's
-published metadata. Failed refreshes preserve the cached list; without a cache,
+published metadata, except that `deepseek-v4.1-flash-free` is exposed with
+local overrides of a 1,000,000-token context window and a 384,000-token output limit.
+Failed refreshes preserve the cached list; without a cache,
 the plugin falls back to pi-ai's bundled models.
 
 The detail page also shows a local OpenCode account section. Picking an account
@@ -116,9 +118,14 @@ The detail page also shows a local OpenCode account section. Picking an account
 switches accounts in OpenCode or edits `opencode.db`. Each listed account shows
 daily usage (today from 00:00 UTC, about 03:00 MSK; the exact free-tier reset is
 not exposed) and 30-day token usage from OpenCode Console and, when available,
-quota meters. Both come from the same usage export. The account data is cached
-for 5 minutes and the **Refresh usage** button fetches it again; free-tier
-accounts have no upstream quota API and show a no-quota-data note. **Check
+quota meters. Both come from the same usage export. Each account's billed cost
+is replaced by an estimated saving: DeepSeek tokens use official DeepSeek API
+peak rates, other zero-cost tokens are valued at the paid Zen list price for
+the same model, and models without a reference price are excluded from the
+total. A summary below the account list adds up today's and the last 30 days'
+savings across all accounts. The account data is cached for 5
+minutes and the **Refresh usage** button fetches it again; free-tier accounts
+have no upstream quota API and show a no-quota-data note. **Check
 quota** asks the inference endpoint directly: it sends exactly one minimal
 request per usable account (16 output tokens, no retry or channel fallback) and
 labels each account **Quota OK**, **Quota exhausted**, or **Check failed** with
@@ -127,7 +134,11 @@ a reason. It also looks up the public egress IP once per run from
 checks that actually ran; a failed lookup only omits the IP. It spends
 inference quota only when pressed; opening or refreshing the panel never does,
 and the last per-account verdict, check time and IP stay visible with later
-usage refreshes.
+usage refreshes. A normal request using a local OpenCode account that receives
+a 429 is recovered separately: the plugin first retries once on a fresh
+session, then may check and switch to another healthy local account (enabled
+by default; see
+[Automatic recovery from 429](docs/usage.md#automatic-recovery-from-429)).
 
 On the plugin detail page, enable or hide models and use **Probe now** to check
 availability. Reading the model list also triggers a check once per local day.
@@ -155,7 +166,10 @@ the active one in **Auto** mode, from OpenCode's `opencode.db` read-only and onl
 while it is unexpired; a missing, expired, or unreadable explicit selection
 falls back to anonymous `public` (not another local account). Account requests
 use the same free-tier request shaping as anonymous access, plus OpenCode's
-required system-prompt phrase.
+required system-prompt phrase. The one exception to that explicit-selection
+rule is a real 429 while using a local OpenCode account with
+`autoSwitchAccount` enabled: the plugin may switch to another healthy local
+account, persist that choice in `openCodeAccountId`, and retry the request.
 
 Zen serves only paid models to clients other than OpenCode, and bills them to
 the key's account ([Zen docs, "Endpoints"](https://opencode.ai/docs/zen)). A key
@@ -171,6 +185,7 @@ relying on a shell environment:
   config:
     apiKey: <your Zen key>
     # useOpenCodeAccount: false  # optional: skip the local OpenCode account
+    # autoSwitchAccount: false  # optional: keep session retry, skip account switching
 ```
 
 Reload DSH after changing the configuration. Keep the key and configuration
@@ -218,7 +233,9 @@ Compaction is a separate request.
   only to `opencode.ai` Console/Go usage endpoints. Aggregated non-secret daily
   and 30-day results are cached for 5 minutes; no access/refresh token or raw
   upstream body is returned to the browser. Token renewal stays with OpenCode,
-  and expired tokens are skipped. The **Check quota** button additionally sends
+  and expired tokens are skipped. The saved-value estimate also reads Zen's
+  public model list without account credentials; DeepSeek models use official
+  rates embedded in the plugin. The **Check quota** button additionally sends
   one minimal inference request per usable account with that account's token to
   the inference endpoint, only when pressed. Each run also asks
   `opencode.ai/cdn-cgi/trace` once for the public egress IP without
@@ -244,6 +261,7 @@ Compaction is a separate request.
 | HTTP `200` but no reply | HTTP success is not a completed response. Try another model; preserve the model ID and sanitized error for diagnosis. |
 | Account section shows no quota data | Free-tier accounts do not expose a daily quota API; the note is expected. Go/budget meters appear only where Console reports them. |
 | Account usage is unavailable | Check `opencode.ai` reachability and whether the local account token is expired; press **Refresh usage** after OpenCode renews it. |
+| One conversation keeps returning 429 while **Check quota** says OK | A 429 on a local OpenCode account can be scoped to that conversation's Zen session. The plugin rotates the session and, if that still fails and `autoSwitchAccount` is not disabled, checks and switches to another usable local account. Restarting DSH only clears the in-process session map; it is not required for this recovery. |
 
 Report bugs through [GitHub Issues](https://github.com/x5427876/dsh-opencode-free/issues)
 with your plugin/DSH versions, OS, profile, and sanitized error. Never post keys,
@@ -264,9 +282,8 @@ Default tests use fixtures and a temporary `DSH_HOME`; they do not access the
 network or consume inference quota. Live checks are separate and require
 explicit authorization:
 
-- `scripts/reverify.sh` is a legacy diagnostic with outdated request assumptions,
-  not a current admission or key verification test. It sends real requests and
-  is available only from a clone. See the [usage guide](docs/usage.md#verify-the-configured-path).
+- To verify the configured path with one message, see the
+  [usage guide](docs/usage.md#verify-the-configured-path).
 - For actual-host verification and exit-code meanings, see the [compat run guide](docs/compat-run.md).
 - For release history and agent installation procedures, see [GitHub Releases](https://github.com/x5427876/dsh-opencode-free/releases)
   and [AGENTS.md](AGENTS.md).

@@ -8,15 +8,15 @@ Use this guide when a user asks an Agent to install, update, verify, or remove
 
 ## Safety
 
-- Confirm the target DSH profile; use `web` only when it is the user's target.
-- Use the pinned `v0.8.0` release assets for a first install, never a moving branch.
+- Always install or update `dsh-opencode-free` in both DSH profiles, `desktop`
+  and `web`, even when only one is active or the request names only one.
+  Confirm the DSH home first; if a profile is missing, report it rather than
+  silently creating or changing another profile.
+- Use the pinned `v0.10.0` release assets for a first install, never a moving branch.
 - Never print API keys, credential stores, or request bodies.
 - Do not start, stop, or restart DSH without explicit permission.
 - Preserve the DSH profile, unrelated plugins, and stored credentials.
 - Do not delete any DSH profile during install, update, verification, or uninstall.
-- `scripts/reverify.sh` and `scripts/test-live.mjs` are not in the tarball; run
-  them from a clone. `scripts/reverify.sh` sends real requests against the shared
-  anonymous bucket, so run it only when the user has asked for a live check.
 
 ## Git workflow
 
@@ -37,7 +37,7 @@ need it.
 
 ## Detect the installation
 
-This plugin release supports only DeepSeek Harness `0.3.0-rc.2`. Run
+This plugin release supports only DeepSeek Harness `0.3.0-rc.5`. Run
 `dsh --version` first and stop on any other version; do not upgrade DSH or
 ignore peer dependency warnings without explicit permission.
 
@@ -50,24 +50,35 @@ other. A range spanning both would advertise the union of two behaviours only
 one of which has ever been observed here, and would make CI's typecheck
 resolve to whichever release matched that day.
 
-Check whether the plugin is already installed in the target DSH profile. When
-it is already listed, use update or uninstall instead of installing again.
+Check whether the plugin is already installed in both DSH profiles (`desktop`
+and `web`). When it is already listed, use update in that profile instead of
+installing again, and keep both profiles on the same requested version.
 
 ## Existing DSH CLI
 
 When `dsh`, Node.js, and pnpm are already available, install the pinned npm
-package directly:
+package in both profiles:
 
 ```sh
-dsh plugin --profile web add dsh-opencode-free@0.8.0
+for profile in desktop web; do
+  dsh plugin --profile "$profile" add dsh-opencode-free@0.10.0
+done
 ```
 
-Update with `dsh plugin --profile web update dsh-opencode-free`.
-
-Uninstall the current package with:
+Update both profiles with:
 
 ```sh
-dsh plugin --profile web remove dsh-opencode-free
+for profile in desktop web; do
+  dsh plugin --profile "$profile" update dsh-opencode-free
+done
+```
+
+Uninstall the current package from both profiles with:
+
+```sh
+for profile in desktop web; do
+  dsh plugin --profile "$profile" remove dsh-opencode-free
+done
 ```
 
 ## Desktop profile install (DSH Desktop)
@@ -83,11 +94,12 @@ DSH_ROOT="${DSH_HOME:-$HOME/.dsh}"
 PROFILE_DIR="$DSH_ROOT/profiles/desktop"    # or .../profiles/web
 ```
 
-Then, for each target profile (`desktop`, `web`):
+Install the same tarball into both profiles (`desktop` and `web`):
 
-1. `pnpm pack` the plugin into a tarball (or download the pinned release tarball).
+1. `pnpm pack` the plugin from the target release commit into a tarball (or
+   download the pinned release tarball).
 2. Copy the tarball into `$PROFILE_DIR`.
-3. Add `"dsh-opencode-free": "file:./dsh-opencode-free-0.8.0.tgz"` to
+3. Add `"dsh-opencode-free": "file:./dsh-opencode-free-0.10.0.tgz"` to
    `$PROFILE_DIR/package.json` `dependencies` and add `dsh-opencode-free`
    to its `dsh.profile.bundles` array.
 4. Run `pnpm install` in `$PROFILE_DIR`.
@@ -95,6 +107,13 @@ Then, for each target profile (`desktop`, `web`):
 
 The `file:` specifier is relative, so the tarball must sit in the same
 directory as that `package.json` — not in the repository you packed from.
+The installed tarball is a copy, not a link to the worktree; repack and
+reinstall it after later source changes.
+
+Always stage both profiles. A plugin built for a newer DSH can be installed
+into both profiles while the old DSH is still running, but it loads only after
+the user updates DSH and restarts it. Do not bypass compatibility checks,
+request a version exemption, or restart DSH on the user's behalf.
 
 v1 carries no persisted login: credentials resolve from the plugin row's
 `config.apiKey`, then `OPENCODE_API_KEY`, then the active local OpenCode account
@@ -104,23 +123,27 @@ Never edit any credential store by hand while the plugin runs.
 
 ## Verify
 
-For the existing CLI path, run:
+For the existing CLI path, verify each profile:
 
 ```sh
-dsh plugin --profile web list dsh-opencode-free --depth 0
-dsh --profile web --dump-config | grep -cE '^[[:space:]]*- id: opencode-free$'
+for profile in desktop web; do
+  dsh plugin --profile "$profile" list dsh-opencode-free --depth 0
+  dsh --profile "$profile" --dump-config | grep -cE '^[[:space:]]*- id: opencode-free$'
+done
 ```
 
 Success requires:
 
-1. The requested package version appears once.
-2. The `opencode-free` count is `1` after install or update, and `0` after
-   uninstall. Never run `--dump-config` without the count: the full dump
-   prints plugin settings, including a stored `config.apiKey`.
+1. Both `desktop` and `web` list the requested package version exactly once.
+2. The `opencode-free` count is `1` in each installed or updated profile, and
+   `0` in each uninstalled profile. Never run `--dump-config` without the
+   count: the full dump prints plugin settings, including a stored
+   `config.apiKey`.
 3. No unrelated profile or plugin changed.
 4. A running DSH process was not restarted by the operation.
 
-Do not treat `dsh plugin --profile web peers check` as the completion test.
+Do not treat a `peers check` for one profile as the completion test; both
+`desktop` and `web` must be verified.
 If the user authorizes a live check, restart DSH manually, open the model
 picker, and verify the `opencode-zen-free` provider and its models are
 selectable. Only when the user explicitly requests a quota-consuming live
@@ -130,16 +153,15 @@ a shared per-egress-IP bucket that upstream gates without notice; if the
 live check fails gated, point to the key setup in [the usage guide](docs/usage.md#optional-zen-key)
 instead of retrying installation. For key verification or whole-catalogue cache
 recovery, read the corresponding steps and authorization limits in
-[the usage guide](docs/usage.md) before acting. `scripts/reverify.sh` still uses
-the legacy endpoint, random session time region, and empty tool declarations;
-its lamps do not verify the current plugin's admission or key path.
+[the usage guide](docs/usage.md) before acting.
 
 ## Failure handling
 
-On any failure, report the sanitized command error, DSH version, selected
-profile, requested release, installation mode, what changed, cleanup status,
-and what remains unverified. Do not patch DSH, switch to another paid route,
-wipe credentials, delete a profile, or claim success from a partial check.
+On any failure, report the sanitized command error, DSH version, the state of
+both `desktop` and `web` profiles, requested release, installation mode, what
+changed, cleanup status, and what remains unverified. Do not patch DSH, switch
+to another paid route, wipe credentials, delete a profile, or claim success
+from a partial check.
 
 ## Releases
 
@@ -150,43 +172,10 @@ or edit documentation does not authorize publication; report any pending steps.
 
 ## DSH upgrades
 
-Use this when moving the plugin to a new DSH release (development, not an
-install request). When asked to evaluate or check for a new DSH release, first
-follow [`docs/upgrade-evaluation.md`](docs/upgrade-evaluation.md) and report its
-plan; evaluation does not authorize a release.
-
-1. Update the exact peer pins and every file that names them, following the
-   checklist in [`docs/release.md`](docs/release.md) (standards rule C1).
-2. Run `pnpm run check`.
-3. **Before release, the compat run is required.** The default mode is two runs:
-   `pnpm compat --dsh <version> --l0-only --out <dir>` (L0 on every free model),
-   then `pnpm compat --dsh <version> --model deepseek-v4.1-flash-free --tools --out <dir>`
-   (L1 and L2 on one model). See
-   [`docs/compat-run.md`](docs/compat-run.md#default-verification-mode). Run
-   full acceptance (`--tools` without `--model`) only when the user asks. It
-   sends real anonymous requests, so an Agent runs it only when the user has
-   asked for it. It installs into a temp `DSH_HOME` and never touches a user
-   profile or a running DSH.
-   Also run `pnpm replay --dsh <version>`: it is offline, spends no quota and
-   needs no live-request authorization.
-4. Read the exit code of each run. `0` means every targeted model passed every
-   requested check; the default mode does not prove L1 and L2 on the other
-   models, so say so in the report. `1` means a
-   `plugin-fault`, or the setup or warmup failed: fix it before release. `2`
-   means the run was not broken but did not finish because models are
-   rate-limited or unverified: run it again later, and do not report them as
-   passing. `3` means a precondition was refused and nothing ran.
-   `upstream-down` and `gate-refused` mean verification is incomplete and return
-   exit code `2`; they are not plugin faults.
-   A `rate-limited` model saw an unresolved 429: before calling it quota, follow
-   [resolving a 429 by hand](docs/compat-run.md#resolving-a-429-by-hand).
-
-The compat run is not the plugin's probe, and it is not part of CI
-([ADR 0003](docs/adr/0003-compat-run-not-in-ci.md)). The offline replay is the
-exception: it sends no live request and runs in CI as the `replay` job
-([ADR 0007](docs/adr/0007-offline-replay-in-ci.md)).
-
-To tag and release after the upgrade, follow [`docs/release.md`](docs/release.md).
+To evaluate a new DSH release or move the plugin to it (development, not an install
+request), follow [`docs/upgrade.md`](docs/upgrade.md). Evaluation does not authorize a
+release, and an Agent runs the live compat run only when the user has asked for it. A run
+that exits `2` is incomplete: never report it as passing.
 
 ## Engineering standards
 

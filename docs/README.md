@@ -21,7 +21,7 @@ Installation and quick start live in the [project README](../README.md).
 | Understand request adaptation | [Protocol notes](protocol-notes.md) |
 | Change catalogue, identity, or acceptance policy | The relevant [ADR](#decisions) |
 | Verify real DSH compatibility | [Compat run](compat-run.md); live requests require authorization |
-| Evaluate a new DSH release | [Upgrade evaluation](upgrade-evaluation.md) |
+| Evaluate or adopt a new DSH release | [DSH upgrade](upgrade.md) |
 | Upgrade DSH or release | [Release checklist](release.md) |
 | Work on an issue | [GitHub workflow](agents/issue-tracker.md) |
 
@@ -29,7 +29,7 @@ Installation and quick start live in the [project README](../README.md).
 
 - [0001: Session identity](adr/0001-hashed-session-ids.md)
 - [0002: Runtime catalogue and visibility](adr/0002-catalogue-source-of-truth.md)
-- [0003: Live compatibility stays outside CI](adr/0003-compat-run-not-in-ci.md)
+- [0003: Live compatibility stays outside CI](adr/0003-compat-run-not-in-ci.md) (partly superseded by 0011)
 - [0004: Official dynamic acceptance targets](adr/0004-official-dynamic-compat-targets.md)
 - [0005: Official model list as the free-model source](adr/0005-official-model-list-as-free-model-source.md)
 - [0006: OpenCode CLI v1 as the payload reference](adr/0006-opencode-v1-as-payload-reference.md) (superseded by 0008)
@@ -37,6 +37,9 @@ Installation and quick start live in the [project README](../README.md).
 - [0008: OpenCode CLI v2 as the payload reference](adr/0008-opencode-v2-as-payload-reference.md)
 - [0009: The anonymous path is best effort; a key is the stable paid alternative](adr/0009-anonymous-path-best-effort.md)
 - [0010: Exact DSH pin, tracking npm `latest` with an automated pull request](adr/0010-exact-pin-tracks-latest.md)
+- [0011: A daily live check on GitHub; the official CLI is compared only after a refusal](adr/0011-daily-live-check.md)
+- [0012: Merging a version change prepares the release; the maintainer approves it on npm](adr/0012-staged-release.md)
+- [0013: Session retry and local-account failover for free-tier 429](adr/0013-free-tier-429-session-and-account-recovery.md)
 
 ## Scope
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { getCurrentSystemPrompt, normalizeContext } from '@earendil-works/pi-ai'
 import { resolveImageRequestBudget } from '@deepseek-ai/dsh-llm-pi-ai/src/image-policy.ts'
-import { cachePath, writeCacheAtomic } from '../src/catalog.ts'
+import { cachePath, writeCacheAtomic } from '../src/catalog-cache.ts'
 import { Config, apply, freeModels } from '../src/index.ts'
 import {
   OPENCODE_ACCOUNT_TOKEN_PREFIX,
@@ -21,11 +22,13 @@ import {
 import {
   PROVIDER_ID,
   ZEN_API_KEY_ENV,
-  applyAnonymousToolGate,
-  probeModel,
-  swapCompactionPrompt,
-  zenProvider,
-} from '../src/zen-provider.ts'
+  sessionHeader,
+} from '../src/zen-identity.ts'
+import { applyAnonymousToolGate } from '../src/zen-admission.ts'
+import { swapCompactionPrompt } from '../src/zen-compaction.ts'
+import { probeModel } from '../src/zen-probe.ts'
+import { zenProvider } from '../src/zen-provider.ts'
+import { scriptedUpstream, textOf, textReply } from './helpers/replay-upstream.mjs'
 
 const ACCOUNT_PHRASE =
   'You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish your goals using the tools you have available.'
@@ -362,7 +365,7 @@ test('provider streaming and probing send the account bearer with shaped tools, 
   assert.equal(countOccurrences(probePrompt, 'Working directory:'), 1)
 })
 
-function makeHost() {
+function makeHost(settings) {
   const registered = []
   const routes = new Map()
   const disposers = []
@@ -383,7 +386,7 @@ function makeHost() {
     llm: {
       registerAdapter: (providers, adapter) => registered.push([providers, adapter]),
     },
-    get: () => undefined,
+    get: (key) => (key === 'settings' ? settings : undefined),
     inject: (requires, applyChild) => {
       if (requires.includes('webServer')) applyChild(webCtx)
     },
@@ -405,7 +408,7 @@ function makeHost() {
   }
 }
 
-async function mount(t, { dbPath, config, catalogModels }) {
+async function mount(t, { dbPath, config, catalogModels, settings }) {
   const home = await tempDir(t, 'opf-account-home-')
   const previousHome = process.env.DSH_HOME
   const previousFetch = globalThis.fetch
@@ -421,7 +424,7 @@ async function mount(t, { dbPath, config, catalogModels }) {
   process.env.DSH_OPENCODE_FREE_TLS_CIPHERS = 'default'
   globalThis.fetch = async () => new Response('offline', { status: 503 })
   clearOpenCodeAccountCache()
-  const host = makeHost()
+  const host = makeHost(settings)
   apply(host.ctx, config)
   assert.deepEqual(host.registered[0][0], [PROVIDER_ID])
   t.after(() => {
@@ -444,6 +447,8 @@ test('Config defaults account use on and preserves an explicit opt-out', () => {
   assert.equal(Config({}).useOpenCodeAccount, true)
   assert.equal(Config({ apiKey: 'fixture-key' }).useOpenCodeAccount, true)
   assert.equal(Config({ useOpenCodeAccount: false }).useOpenCodeAccount, false)
+  assert.equal(Config({}).autoSwitchAccount, true)
+  assert.equal(Config({ autoSwitchAccount: false }).autoSwitchAccount, false)
 })
 
 test('apply resolves credentials in config, env, active account, public order and respects opt-out', async (t) => {
@@ -614,6 +619,116 @@ test('Config parses openCodeAccountId with an empty default', () => {
   assert.equal(Config({ openCodeAccountId: 'cred_1' }).openCodeAccountId.get(), 'cred_1')
 })
 
+test('a main-path 429 rotates the session, switches to the healthy local account, and persists the selection', async (t) => {
+  savedEnv(t, ['OPENCODE_DB_PATH', ZEN_API_KEY_ENV])
+  delete process.env[ZEN_API_KEY_ENV]
+  const dir = await tempDir(t, 'opf-account-failover-')
+  const dbPath = join(dir, 'opencode.db')
+  createCredentialDb(dbPath, [
+    { active: 0, time_updated: 2, value: oauthValue('st_account_one', { extra: metadataFor('one') }) },
+    { active: 1, time_updated: 1, value: oauthValue('st_account_two', { extra: metadataFor('two') }) },
+  ])
+  const free = (id) => ({
+    id,
+    type: 'chat',
+    cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+  })
+  const settingsValue = { apiKey: 'sk_fixture_secret', hiddenModels: [], openCodeAccountId: '1' }
+  const mutations = []
+  const settings = {
+    describe: () => [{ ns: 'opencode-free', value: { ...settingsValue } }],
+    mutate: async (ns, ops) => {
+      mutations.push({ ns, ops })
+      for (const op of ops) {
+        if (op.path.length === 1 && Object.prototype.hasOwnProperty.call(settingsValue, op.path[0])) {
+          settingsValue[op.path[0]] = op.value
+        }
+      }
+    },
+  }
+  const mounted = await mount(t, {
+    dbPath,
+    config: { openCodeAccountId: { get: () => settingsValue.openCodeAccountId } },
+    catalogModels: [free('deepseek-v4-flash-free')],
+    settings,
+  })
+  for (let attempt = 0; attempt < 200 && freeModels().length === 0; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  const model = mounted.profile.piProvider
+    .getModels()
+    .find((candidate) => candidate.api === 'openai-completions' || candidate.api === 'openai-responses')
+  assert.ok(model, 'the seeded catalogue must offer a streamable model')
+
+  const checkRequests = []
+  globalThis.fetch = async (url, init = {}) => {
+    if (String(url).includes('/inference/openai/v1/') && typeof init.body === 'string') {
+      checkRequests.push({
+        headers: new Headers(init.headers),
+        body: JSON.parse(init.body),
+      })
+      return textReply[model.api]('CHECK-OK')
+    }
+    return new Response('offline', { status: 503 })
+  }
+  const sessionKey = `dsh-${randomUUID()}`
+  const initialSession = sessionHeader(sessionKey)
+  const upstream = scriptedUpstream([
+    () => Response.json({ error: { type: 'FreeUsageLimitError' } }, { status: 429 }),
+    () => Response.json({ error: { type: 'FreeUsageLimitError' } }, { status: 429 }),
+    textReply[model.api]('FAILOVER-OK'),
+  ])
+  const result = await mounted.profile.piProvider
+    .streamSimple(
+      model,
+      { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] },
+      {
+        apiKey: 'st_account_one',
+        maxRetries: 0,
+        fetch: upstream.fetch,
+        sessionId: sessionKey,
+      },
+    )
+    .result()
+  assert.equal(result.stopReason, 'stop')
+  assert.equal(textOf(result), 'FAILOVER-OK')
+  assert.equal(upstream.requests.length, 3)
+  assert.deepEqual(
+    upstream.requests.map((request) => request.headers.get('authorization')),
+    ['Bearer st_account_one', 'Bearer st_account_one', 'Bearer st_account_two'],
+  )
+  const sessions = upstream.requests.map((request) => request.headers.get('x-opencode-session'))
+  for (const session of sessions) assert.match(session, /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
+  assert.equal(sessions[0], initialSession)
+  assert.equal(new Set(sessions).size, 3)
+
+  const accountChecks = checkRequests.filter((request) => request.body.max_tokens === 16)
+  assert.equal(accountChecks.length, 1, 'only the other usable account is checked')
+  assert.equal(accountChecks[0].headers.get('authorization'), 'Bearer st_account_two')
+  assert.match(accountChecks[0].headers.get('x-opencode-session'), /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
+  assert.ok(!sessions.includes(accountChecks[0].headers.get('x-opencode-session')))
+  if (accountChecks[0].body.prompt_cache_key !== undefined) {
+    assert.equal(
+      accountChecks[0].body.prompt_cache_key,
+      accountChecks[0].headers.get('x-opencode-session'),
+    )
+  }
+
+  assert.equal(mutations.length, 1)
+  assert.equal(mutations[0].ns, 'opencode-free')
+  assert.deepEqual(mutations[0].ops, [
+    { op: 'set', path: ['openCodeAccountId'], value: '2' },
+  ])
+  assert.equal(settingsValue.openCodeAccountId, '2')
+  assert.equal(
+    await mounted.adapter.config.resolveApiKey(PROVIDER_ID, mounted.profile),
+    'st_account_two',
+  )
+  const accountsRoute = await callRoute(mounted.host, '/dsh-opencode-free/api/accounts', 'GET')
+  assert.equal(accountsRoute.status, 200)
+  assert.equal(accountsRoute.body.selectedAccountId, '2')
+})
+
 function plainResponse(status, text) {
   return { ok: status >= 200 && status < 300, status, text: async () => text }
 }
@@ -668,6 +783,20 @@ test('account snapshot route is fenced, refreshed on POST, returns no tokens, an
     if (target.includes('/usage/export')) return plainResponse(200, usageCsv)
     if (target.endsWith('/current-budgets')) return plainResponse(200, '[]')
     if (target.endsWith('/zen/go/v1/usage')) return plainResponse(403, '{}')
+    if (target.endsWith('/inference/openai/v1/models')) {
+      return plainResponse(
+        200,
+        JSON.stringify({
+          data: [
+            {
+              id: 'model',
+              type: 'chat',
+              cost: { text: { input: { price: 0.1 }, output: { price: 0.2 } } },
+            },
+          ],
+        }),
+      )
+    }
     return plainResponse(500, '')
   }
 
@@ -688,8 +817,10 @@ test('account snapshot route is fenced, refreshed on POST, returns no tokens, an
   assert.equal(row.usage.requests, 4)
   assert.equal(row.usage.totalTokens, 163)
   assert.equal(row.usage.costUsd, 0.0025)
+  assert.equal(row.usage.savedUsd, 0, 'paid rows are not counted as saved')
+  assert.equal(row.usage.unpricedTokens, 0)
   assert.deepEqual(row.quota, { status: 'none', meters: [] })
-  assert.equal(urls.length, 6, 'both local accounts are fetched')
+  assert.equal(urls.length, 7, 'both local accounts and the public price list are fetched')
   const usageAuth = () => auth.filter((call) => call.url.includes('/usage/export')).map((call) => call.authorization)
   assert.deepEqual(usageAuth().slice().sort(), ['Bearer st_account_one', 'Bearer st_account_two'])
   assert.ok(!JSON.stringify(first.body).includes('st_account'))
@@ -700,11 +831,11 @@ test('account snapshot route is fenced, refreshed on POST, returns no tokens, an
   assert.equal(second.status, 200)
   assert.equal(second.body.selectedAccountId, '2')
   assert.equal(second.body.effectiveAccountId, '2')
-  assert.equal(urls.length, 6, 'within TTL the snapshot is served from cache')
+  assert.equal(urls.length, 7, 'within TTL the snapshot and prices are served from cache')
 
   const posted = await callRoute(mounted.host, path, 'POST')
   assert.equal(posted.status, 200)
-  assert.equal(urls.length, 12, 'POST forces a refresh')
+  assert.equal(urls.length, 13, 'POST forces an account refresh without refetching prices')
   assert.deepEqual(usageAuth().slice().sort(), [
     'Bearer st_account_one',
     'Bearer st_account_one',
@@ -718,7 +849,7 @@ test('account snapshot route is fenced, refreshed on POST, returns no tokens, an
   })
   assert.equal(cross.status, 403)
   assert.equal(cross.body.reason, 'cross-origin')
-  assert.equal(urls.length, 12)
+  assert.equal(urls.length, 13)
 
   const rebound = await callRoute(mounted.host, path, 'POST', {
     host: 'evil.example:3080',

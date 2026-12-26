@@ -50,7 +50,7 @@
 
 | 項目 | 版本 |
 |---|---|
-| DeepSeek Harness | `0.3.0-rc.2`（必須完全相同） |
+| DeepSeek Harness | `0.3.0-rc.5`（必須完全相同） |
 | Node.js | `^22.19.0` 或 `>=24.0.0` |
 
 每個插件版本只支援一個 DSH 版本。四個執行期 peer 依賴都是必要的，請勿忽略
@@ -64,7 +64,7 @@ peer dependency 警告。舊版對應的 DSH 請看該版的
 
 ```sh
 dsh --version
-dsh plugin --profile web add dsh-opencode-free@0.8.0
+dsh plugin --profile web add dsh-opencode-free@0.10.0
 ```
 
 請將 `web` 換成你的目標 profile。若已安裝，請改用下方的更新指令，不要重複新增。
@@ -92,19 +92,26 @@ dsh plugin --profile web remove dsh-opencode-free
 更新間隔、探測結果、快取復原與 key 驗證方式，請見[使用指南](docs/usage.zh-TW.md)。
 
 模型選單顯示當前目錄，不採用固定模型清單。上下文大小、圖片支援與推理等級取自
-各模型已發布的資料。更新失敗時保留快取；沒有快取時，退回 pi-ai 內建的模型集。
+各模型已發布的資料；但 `deepseek-v4.1-flash-free` 的本機覆寫會提供 1,000,000 token
+上下文與 384,000 token 輸出上限。更新失敗時保留快取；沒有快取時，退回 pi-ai 內建的模型集。
 
 詳情頁也提供本機 OpenCode 帳號區塊。選取帳號（或**自動**）只會寫入本插件的
 `openCodeAccountId` 設定，不會在 OpenCode 內切換帳號，也不會編輯 `opencode.db`。
 每個列出的帳號會顯示今日用量（自 00:00 UTC，約 03:00 MSK 起；免費層確切重置時間
 未公開）與來自 OpenCode Console 的 30 天 token 用量，以及上游提供時的額度計量；
-兩者取自同一份用量匯出。帳號資料快取 5 分鐘，按**重新整理用量**可再次抓取；
-免費層帳號沒有上游額度 API，會顯示無額度資料的提示。**檢查額度**直接詢問推理端點：
+兩者取自同一份用量匯出。每個帳號的實際費用會換成估算節省金額：DeepSeek 模型按
+DeepSeek API 官方高峰價計價，其餘零成本 token 按同款模型的 Zen 付費公開價計價；
+沒有參考價格的 token 不計入總額。帳號清單下方
+另有所有帳號今日與最近 30 天的節省合計。帳號資料快取 5 分鐘，按**重新整理用量**可
+再次抓取；免費層帳號沒有上游額度 API，會顯示無額度資料的提示。**檢查額度**直接詢問推理端點：
 對每個可用帳號送出恰好一次最小請求（16 個輸出 token，不重試也不切換通道），
 並標示**額度正常**、**額度用盡**或**檢查失敗**及原因。每次執行也會從
 `opencode.ai/cdn-cgi/trace` 查詢一次公開出口 IP（不帶帳號憑證），並顯示在實際執行檢查的
 帳號旁；查詢失敗時只省略 IP。只有按下按鈕才會消耗推理額度；開啟或重新整理面板不會；
 各帳號上次的判定、檢查時間與 IP 會保留，並隨之後的用量重新整理一起顯示。
+使用本機 OpenCode 帳號的正常請求若收到 429，插件會另行恢復：先用新的 session 重試一次，
+再視需要檢查並切換到其他健康的本機帳號（預設開啟；詳見[使用指南](docs/usage.zh-TW.md)的
+「收到 429 時的自動恢復」一節）。
 
 在插件詳情頁啟用或隱藏模型，並按「立即探測」檢查可用性。讀取模型清單時，
 每天也會自動觸發一輪檢查。**檢查會送出真實推理請求並消耗額度**，逐一詢問已啟用
@@ -125,7 +132,9 @@ OpenCode 的憑證資料庫，也不會自動切換付費模型。憑證只改�
 本機帳號備援只會以唯讀方式讀取 OpenCode `opencode.db` 中所選的 `opencode` OAuth 憑證
 （自動模式為作用中的憑證），且僅在未過期時使用；明確選取的帳號若缺少、過期或無法讀取，
 會退回匿名 `public`，不會改用其他本機帳號。OpenCode 帳號請求與匿名請求使用相同的
-免費層請求調整，並加上 OpenCode 要求的系統提示語句。
+免費層請求調整，並加上 OpenCode 要求的系統提示語句。上述明確選取規則的唯一例外，
+是使用本機 OpenCode 帳號時實際收到 429 且開啟 `autoSwitchAccount`：插件可能切換到其他
+健康的本機帳號、把選擇寫入 `openCodeAccountId`，再重試該請求。
 
 Zen 對 OpenCode 以外的客戶端只提供付費模型，費用記在 key 所屬帳戶
 （[Zen 文件〈Endpoints〉](https://opencode.ai/docs/zen)）。key 是匿名路徑的穩定付費替代，
@@ -139,6 +148,7 @@ Desktop 請在目標 profile 的 `cordis.patch.yml` 設定 key，不要依賴 sh
   config:
     apiKey: <your Zen key>
     # useOpenCodeAccount: false  # 選用：略過本機 OpenCode 帳號
+    # autoSwitchAccount: false  # 選用：保留 session 重試，停用帳號切換
 ```
 
 修改設定後請重載 DSH。妥善保管 key 與設定檔，不要附在問題回報中。
@@ -177,7 +187,8 @@ Desktop 請在目標 profile 的 `cordis.patch.yml` 設定 key，不要依賴 sh
 - **帳號用量請求：** 帳號面板由主機唯讀讀取 OpenCode OAuth 中介資料與權杖，只會把所選
   帳號的權杖送往 `opencode.ai` 的 Console／Go 用量端點，並快取 5 分鐘的今日與 30 天
   加總非機密結果；不會把 access／refresh 權杖或上游原始內容送回瀏覽器。權杖更新由
-  OpenCode 負責，過期權杖會略過。**檢查額度**按鈕另外會以每個可用帳號的權杖向推理端點
+  OpenCode 負責，過期權杖會略過。節省金額估算也會讀取 Zen 的公開模型清單，不帶帳號
+  憑證；DeepSeek 模型則使用插件內建的官方價。**檢查額度**按鈕另外會以每個可用帳號的權杖向推理端點
   送出一次最小推論請求，且只在按下時送出。每次執行也會不帶憑證向
   `opencode.ai/cdn-cgi/trace` 查詢一次公開出口 IP；只保留與回傳判定、白名單原因、HTTP
   狀態與（取得時的）IP，不包含權杖或上游原始內容。
@@ -198,6 +209,7 @@ Desktop 請在目標 profile 的 `cordis.patch.yml` 設定 key，不要依賴 sh
 | HTTP `200` 但沒有回覆 | HTTP 成功不等於回覆完成。請嘗試其他模型，並保留模型 ID 與已去敏的錯誤供診斷。 |
 | 帳號區塊顯示無額度資料 | 免費層沒有公開每日額度 API，此提示屬正常；Go／預算計量只在 Console 回報時顯示。 |
 | 帳號用量不可用 | 檢查 `opencode.ai` 連線與本機帳號權杖是否過期；OpenCode 更新權杖後按**重新整理用量**。 |
+| 同一對話持續 429，但**檢查額度**顯示正常 | 本機 OpenCode 帳號的 429 可能只綁定該對話的 Zen session。插件會更換 session，若仍失敗且未停用 `autoSwitchAccount`，會檢查並切換到其他可用的本機帳號。重啟 DSH 只會清掉行程內的 session 對應，不是此恢復機制的前提。 |
 
 請透過 [GitHub Issues](https://github.com/x5427876/dsh-opencode-free/issues)
 回報問題，附上插件與 DSH 版本、作業系統、profile 及去敏後的錯誤。
@@ -217,8 +229,7 @@ pnpm run check  # 本地連結、型別檢查、建置、離線測試與打包
 預設測試使用 fixture 與暫存的 `DSH_HOME`，不連網，也不消耗推理額度。
 實際連線檢查獨立執行，必須取得明確授權：
 
-- `scripts/reverify.sh` 是請求假設已過時的歷史診斷工具，不能用來驗證目前准入或 key。
-  它仍會送出真實請求，僅能從 clone 取得。詳見[使用指南](docs/usage.zh-TW.md#驗證設定的路徑)。
+- 用一則訊息驗證設定的路徑，請見[使用指南](docs/usage.zh-TW.md#驗證設定的路徑)。
 - 真實宿主驗證與退出碼定義，請見[相容性驗證指南](docs/compat-run.md)。
 - 版本歷史與 Agent 安裝流程，請見 [GitHub Releases](https://github.com/x5427876/dsh-opencode-free/releases) 與 [AGENTS.md](AGENTS.md)。
 

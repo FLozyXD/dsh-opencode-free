@@ -11,6 +11,8 @@ This guide covers catalogue refresh, probes, cache recovery, and optional keys.
   models are free and of their context limits, output limits, input modalities,
   reasoning levels and endpoint channel ([ADR-0005](adr/0005-official-model-list-as-free-model-source.md)).
   A model is free when it is a chat model and every declared price is zero.
+  The one exception is `deepseek-v4.1-flash-free`, whose context window and output
+  limit are overridden locally to 1,000,000 and 384,000 tokens.
   Listing requests do not consume inference quota.
 - Refreshes are lazy: after 30 minutes the next catalogue read refreshes the
   list. It is not a promise of a background update at an exact time. The
@@ -85,7 +87,12 @@ plugin never writes that database or its tokens. Missing, expired, or
 unreadable credentials fall back to anonymous `public`; an explicitly selected
 account never falls back to a different local account. Signs-in, token renewals
 and automatic (empty `openCodeAccountId`) account switches in OpenCode are
-picked up automatically without editing credentials or restarting DSH.
+picked up automatically without editing credentials or restarting DSH. A real
+429 while using a local OpenCode account is the one exception to "explicit
+selection never falls back": with `autoSwitchAccount` enabled (the default),
+the plugin may switch to another healthy local account and persist that
+choice; see
+[Automatic recovery from 429](#automatic-recovery-from-429).
 
 Set `apiKey` in the target profile's `cordis.patch.yml`, particularly for Desktop:
 
@@ -95,6 +102,7 @@ Set `apiKey` in the target profile's `cordis.patch.yml`, particularly for Deskto
   config:
     apiKey: <your Zen key>
     # useOpenCodeAccount: false  # optional: skip the local OpenCode account
+    # autoSwitchAccount: false  # optional: keep session retry, skip account switching
 ```
 
 Alternatively, set `OPENCODE_API_KEY` in the environment that launches DSH.
@@ -125,11 +133,24 @@ The same section shows per-account activity and quota:
 
 - **Usage** comes from OpenCode Console's usage export API
   (`/console/api/v2/usage/export?range=30d`): requests, input, output, cache
-  read/write and total tokens, and cost. Totals are aggregated by the plugin for
-  the last 30 days and separately for today. **Today** means the current UTC day
-  (it starts at 00:00 UTC, about 03:00 Moscow time); the API does not expose an
-  exact free-tier quota reset, so treat that boundary as approximate. Today's
-  rows come from the same export with no extra request.
+  read/write and total tokens. Instead of the billed cost (`$0` on the free
+  tier), each account shows the estimated value saved on zero-cost tokens.
+  DeepSeek models use the [official DeepSeek API prices](https://api-docs.deepseek.com/quick_start/pricing/)
+  in USD at peak rates (checked on 2026-12-20):
+  `deepseek-v4.1-flash-free` uses `deepseek-flash` rates and
+  `deepseek-v4-pro-free` uses `deepseek-v4-pro`; DeepSeek has no separate
+  cache-write rate, so written prompt tokens use the cache-miss input rate.
+  Peak rates are used because the export has day granularity only, so off-peak
+  hours cannot be selected reliably. Other free
+  models use the paid Zen list price for the same model from the public model
+  list. Tokens of models without a reference price are excluded and counted in
+  a note. DeepSeek prices are embedded in the plugin and still apply when the
+  Zen list is temporarily unavailable. A summary below the account list adds up the estimate
+  across all accounts for today and the last 30 days. Totals are aggregated by
+  the plugin for the last 30 days and separately for today. **Today** means the
+  current UTC day (it starts at 00:00 UTC, about 03:00 Moscow time); the API
+  does not expose an exact free-tier quota reset, so treat that boundary as
+  approximate. Today's rows come from the same export with no extra request.
 - **Quota** meters appear only when the upstream Console reports a budget policy
   or a Go usage meter for that account (rolling, weekly, monthly percent and
   reset time). The free tier does not expose a daily free-message quota API, so
@@ -167,6 +188,11 @@ the first visible model in the effective catalogue (falling back to the first
 effective model when every one is hidden), so a model routing refusal is
 reported as `model`, not as a quota verdict.
 
+Checks use a disposable session of their own, not the running conversation's
+session. An **OK** verdict therefore does not promise that one particular
+conversation will avoid a 429; the automatic recovery described below handles
+that case.
+
 Each run with at least one usable account asks
 `https://opencode.ai/cdn-cgi/trace` once for the public egress IP seen on the
 path to `opencode.ai`. That request carries no account credentials and is not
@@ -178,6 +204,57 @@ again; old results keep the IP they were checked from.
 
 Account selection, usage values and quota values are plugin configuration and
 cache only; no credentials are written to the panel or logs.
+
+### Automatic recovery from 429
+
+The free tier returns HTTP 429 for several conditions and exposes no quota API:
+it can mean exhausted quota, a short rate limit, or an admission refusal. One
+case is narrower: a single DSH conversation can keep receiving 429 while the
+panel's **Check quota** reports the same account as OK, and restarting DSH
+clears it. The plugin keeps one Zen `ses_` id per DSH conversation for the life
+of the process, while the panel check uses a different session. That is
+consistent with per-session quota or sticky-backend state, but it is an
+inference, not an upstream-documented contract.
+
+The main request path applies this recovery only to a local OpenCode account
+credential (`st_...`) that is present in the local account database. Anonymous
+`public` requests and explicit API keys, including an `st_...` value that is
+not in that database, pass through unchanged: the shared anonymous bucket is
+not spent on retries.
+
+1. On 429, retry the same request once with the same credential on a fresh
+   `ses_`. All session headers and the Responses cache key move together. The
+   same-account rotation is limited to once per minute per DSH session, so
+   host retries do not mint a new identity for every attempt.
+2. If that retry is also 429 and `autoSwitchAccount` is enabled, check the
+   other usable local OpenCode accounts in parallel, one minimal request each
+   on disposable sessions. Accounts that recently failed for this DSH session
+   are skipped.
+3. Switch this plugin's selection to the first healthy account, rotate the
+   session again, and retry the original request once. The switch is written to
+   `openCodeAccountId` through DSH's settings service (the same setting the
+   account panel writes); if the settings service is unavailable, an in-memory
+   selection is used until the configured value changes. **Auto** therefore
+   becomes an explicit selection when a switch happens.
+4. If no candidate is healthy, return the last 429; the request still fails
+   visibly.
+
+`autoSwitchAccount` is enabled by default. Set it to `false` to keep the
+same-account session retry and skip account checks and switching.
+`useOpenCodeAccount: false` disables this local-account recovery entirely.
+Anonymous `public` requests and explicit API keys are never rotated, retried or
+switched. The feature does not govern the manual **Check quota** button or show
+its automatic checks in the panel. Each automatic account check spends a small
+amount of inference quota (one minimal request per candidate), and a
+same-account session retry repeats the original request once.
+
+A 429 does not prove which condition upstream applied, so these retries are
+best effort. Each request has at most one same-account retry and one retry
+after switching accounts; if all fail, the last 429 is returned. A fresh
+session can lose prompt-cache affinity and may trigger the existing
+encrypted-reasoning fallback, so a retry can send more input tokens than the
+failed attempt. The behavior is covered by offline tests; it has not been
+proven against live upstream session internals here.
 
 ### Anonymous request shape
 
@@ -207,13 +284,6 @@ it. Do not enable raw debug logging to inspect credentials. A reply checks that
 model and request path only, not tool use or every free model. Broader actual-host
 verification is documented in the [compat run guide](compat-run.md); it can
 consume quota across the whole catalogue and needs separate authorization.
-
-> [!WARNING]
-> `scripts/reverify.sh` is currently a legacy diagnostic: it still uses
-> `/zen/v1`, a random session time region, and empty tool declarations. Its
-> lamps and exit code do not verify the current plugin's admission or key path;
-> do not use it as the completion test. It also sends real requests, may print
-> upstream errors, and is available only from a clone, not the package tarball.
 
 ## Further reading
 

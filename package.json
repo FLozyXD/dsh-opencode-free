@@ -1,6 +1,6 @@
 {
   "name": "dsh-opencode-free",
-  "version": "0.8.0",
+  "version": "0.10.0",
   "packageManager": "pnpm@11.19.0",
   "description": "Free OpenCode Zen models in DeepSeek Harness through native HTTP requests. No OpenCode installation, login, API key, server, container, or LiteLLM is required.",
   "repository": {
@@ -54,11 +54,13 @@
     "test": "tsx --test tests/*.test.mjs",
     "check": "pnpm run check:docs && pnpm run typecheck && pnpm run test && pnpm pack --pack-destination .artifacts",
     "check:docs": "node scripts/check-doc-links.mjs",
+    "release:version": "node scripts/plugin-version.mjs",
     "verify:release": "node scripts/verify-release.mjs",
     "compat": "pnpm run build && node scripts/compat-run.mjs",
     "replay": "pnpm run build && node scripts/replay-run.mjs",
     "dsh:latest": "node scripts/dsh-latest.mjs",
-    "opencode:check": "node scripts/opencode-latest.mjs"
+    "opencode:check": "node scripts/opencode-latest.mjs",
+    "live:check": "pnpm run build && node scripts/live-check.mjs"
   },
   "keywords": [
     "dsh-plugin",
@@ -74,9 +76,9 @@
     "node": "^22.19.0 || >=24.0.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
-    "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.2",
-    "@deepseek-ai/schemastery": "~3.20.0",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-llm-pi-ai": "0.3.0-rc.5",
+    "@deepseek-ai/schemastery": "~3.20.1",
     "@earendil-works/pi-ai": "^1.9.0"
   },
   "devDependencies": {
