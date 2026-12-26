@@ -4,7 +4,6 @@
  * pi-ai's transports; tools execute through DSH.
  */
 import { resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
-import { PiAiAdapter } from "@deepseek-ai/dsh-llm-pi-ai";
 import type { PiAiAdapterOptions } from "@deepseek-ai/dsh-llm-pi-ai";
 import z from "@deepseek-ai/schemastery";
 import { createModels } from "@earendil-works/pi-ai";
@@ -41,6 +40,7 @@ import { createAccountFailover } from "./account-failover.js";
 import { createOpenCodeAccountService } from "./opencode-account-usage.js";
 import type { OpenCodeAccountService, OpenCodeSnapshotOptions } from "./opencode-account-usage.js";
 import { createPriceBook } from "./zen-pricing.js";
+import { ZenPiAiAdapter } from "./zen-adapter.js";
 
 export { OPENCODE_SUMMARIZATION_PROMPT, swapCompactionPrompt } from "./zen-compaction.js";
 export {
@@ -805,7 +805,9 @@ export function apply(ctx: HostContext, config?: Config): void {
     transport: "sse" as const,
   });
   const profiles = /* @__PURE__ */ new Map([[PROVIDER_ID, profile]]);
-  const adapter = new PiAiAdapter({
+  // Unresolved 429s carry a non-retryable code so DSH's own retry loop leaves them alone;
+  // ordinary RATE_LIMIT failures keep the default provider policy.
+  const adapter = new ZenPiAiAdapter({
     profiles: () => profiles as unknown as ReturnType<PiAiAdapterOptions["profiles"]>,
     auth,
     resolveApiKey: async (route: string) => {

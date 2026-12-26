@@ -150,11 +150,12 @@ latest official CLI (checksum-verified, isolated) from the same IP.
 
 It sends real requests, so it needs the same authorization as a compat run. The
 [daily workflow](adr/0011-daily-live-check.md) runs it on a GitHub-hosted runner. The
-plugin suppresses SDK retries for an unresolved 429 and keeps the real HTTP 429
-and `FreeUsageLimitError` type instead of fabricating "usage limit reached"
-(replay R8). DSH therefore files a plain 429 as `RATE_LIMIT`, not `QUOTA`; the
-observed Retry-After is about an hour, which is above the default retry maxDelay,
-so DSH does not retry it immediately either. For an OAuth account or a Zen key
+plugin suppresses SDK retries for an unresolved 429 and exposes it to DSH as
+`UNRESOLVED_429`, which the default host retry policy does not retry; an ordinary
+429 stays `RATE_LIMIT` and keeps that policy. The real HTTP 429 and
+`FreeUsageLimitError` type are kept instead of fabricating "usage limit reached"
+(replay R8), so DSH does not file it as `QUOTA`. This holds for any Retry-After,
+including the short delay the replay fake sends. For an OAuth account or a Zen key
 the guidance names that credential rather than offering anonymous shared-IP advice.
 
 ## Quota and keyed comparison
