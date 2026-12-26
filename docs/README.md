@@ -37,6 +37,7 @@ Installation and quick start live in the [project README](../README.md).
 - [0008: OpenCode CLI v2 as the payload reference](adr/0008-opencode-v2-as-payload-reference.md)
 - [0009: The anonymous path is best effort; a key is the stable paid alternative](adr/0009-anonymous-path-best-effort.md)
 - [0010: Exact DSH pin, tracking npm `latest` with an automated pull request](adr/0010-exact-pin-tracks-latest.md)
+- [0011: Session retry and local-account failover for free-tier 429](adr/0011-free-tier-429-session-and-account-recovery.md)
 
 ## Scope
 

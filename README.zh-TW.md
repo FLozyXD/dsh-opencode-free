@@ -109,6 +109,9 @@ DeepSeek API 官方高峰價計價，其餘零成本 token 按同款模型的 Ze
 `opencode.ai/cdn-cgi/trace` 查詢一次公開出口 IP（不帶帳號憑證），並顯示在實際執行檢查的
 帳號旁；查詢失敗時只省略 IP。只有按下按鈕才會消耗推理額度；開啟或重新整理面板不會；
 各帳號上次的判定、檢查時間與 IP 會保留，並隨之後的用量重新整理一起顯示。
+使用本機 OpenCode 帳號的正常請求若收到 429，插件會另行恢復：先用新的 session 重試一次，
+再視需要檢查並切換到其他健康的本機帳號（預設開啟；詳見[使用指南](docs/usage.zh-TW.md)的
+「收到 429 時的自動恢復」一節）。
 
 在插件詳情頁啟用或隱藏模型，並按「立即探測」檢查可用性。讀取模型清單時，
 每天也會自動觸發一輪檢查。**檢查會送出真實推理請求並消耗額度**，逐一詢問已啟用
@@ -129,7 +132,9 @@ OpenCode 的憑證資料庫，也不會自動切換付費模型。憑證只改�
 本機帳號備援只會以唯讀方式讀取 OpenCode `opencode.db` 中所選的 `opencode` OAuth 憑證
 （自動模式為作用中的憑證），且僅在未過期時使用；明確選取的帳號若缺少、過期或無法讀取，
 會退回匿名 `public`，不會改用其他本機帳號。OpenCode 帳號請求與匿名請求使用相同的
-免費層請求調整，並加上 OpenCode 要求的系統提示語句。
+免費層請求調整，並加上 OpenCode 要求的系統提示語句。上述明確選取規則的唯一例外，
+是使用本機 OpenCode 帳號時實際收到 429 且開啟 `autoSwitchAccount`：插件可能切換到其他
+健康的本機帳號、把選擇寫入 `openCodeAccountId`，再重試該請求。
 
 Zen 對 OpenCode 以外的客戶端只提供付費模型，費用記在 key 所屬帳戶
 （[Zen 文件〈Endpoints〉](https://opencode.ai/docs/zen)）。key 是匿名路徑的穩定付費替代，
@@ -143,6 +148,7 @@ Desktop 請在目標 profile 的 `cordis.patch.yml` 設定 key，不要依賴 sh
   config:
     apiKey: <your Zen key>
     # useOpenCodeAccount: false  # 選用：略過本機 OpenCode 帳號
+    # autoSwitchAccount: false  # 選用：保留 session 重試，停用帳號切換
 ```
 
 修改設定後請重載 DSH。妥善保管 key 與設定檔，不要附在問題回報中。
@@ -203,6 +209,7 @@ Desktop 請在目標 profile 的 `cordis.patch.yml` 設定 key，不要依賴 sh
 | HTTP `200` 但沒有回覆 | HTTP 成功不等於回覆完成。請嘗試其他模型，並保留模型 ID 與已去敏的錯誤供診斷。 |
 | 帳號區塊顯示無額度資料 | 免費層沒有公開每日額度 API，此提示屬正常；Go／預算計量只在 Console 回報時顯示。 |
 | 帳號用量不可用 | 檢查 `opencode.ai` 連線與本機帳號權杖是否過期；OpenCode 更新權杖後按**重新整理用量**。 |
+| 同一對話持續 429，但**檢查額度**顯示正常 | 本機 OpenCode 帳號的 429 可能只綁定該對話的 Zen session。插件會更換 session，若仍失敗且未停用 `autoSwitchAccount`，會檢查並切換到其他可用的本機帳號。重啟 DSH 只會清掉行程內的 session 對應，不是此恢復機制的前提。 |
 
 請透過 [GitHub Issues](https://github.com/x5427876/dsh-opencode-free/issues)
 回報問題，附上插件與 DSH 版本、作業系統、profile 及去敏後的錯誤。

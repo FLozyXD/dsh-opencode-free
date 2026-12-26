@@ -13,13 +13,16 @@ import type { PiAiAdapterOptions } from "@deepseek-ai/dsh-llm-pi-ai";
 import z from "@deepseek-ai/schemastery";
 import { createModels } from "@earendil-works/pi-ai";
 import type {
+  Api,
   AuthContext,
   AuthOperationOptions,
   Credential,
   CredentialInfo,
   CredentialStore,
+  Model,
   Provider,
 } from "@earendil-works/pi-ai";
+import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve as resolvePath } from "node:path";
@@ -27,6 +30,7 @@ import { Buffer } from "node:buffer";
 import { cachePath, createCatalog } from "./catalog.js";
 import type { Catalog, FetchLike, FetchLikeResponse } from "./catalog.js";
 import {
+  ACCOUNT_FAILOVER,
   PROVIDER_ID,
   ZEN_API_KEY_ENV,
   builtinFreeModels,
@@ -39,9 +43,10 @@ import {
   probeModel,
   zenProvider,
 } from "./zen-provider.js";
-import type { ProbeStreamer } from "./zen-provider.js";
+import type { AccountAccessCheck, AccountFailoverHook, ProbeStreamer } from "./zen-provider.js";
 import { needsOpenCodeCiphers, zenHttpsFetch } from "./zen-tls.js";
-import { openCodeAccountAccessToken } from "./opencode-account.js";
+import { isOpenCodeAccountUsable, readOpenCodeAccountRecords } from "./opencode-account.js";
+import { createAccountFailover } from "./account-failover.js";
 import { createOpenCodeAccountService } from "./opencode-account-usage.js";
 import type { OpenCodeAccountService, OpenCodeSnapshotOptions } from "./opencode-account-usage.js";
 import { createPriceBook } from "./zen-pricing.js";
@@ -100,6 +105,13 @@ export interface Config {
   /** Use the active local OpenCode OAuth account when no key is configured. Defaults to true. */
   readonly useOpenCodeAccount?: boolean | undefined;
   /**
+   * On a 429 from a local OpenCode account, retry the same account on a fresh
+   * session and, if it still fails, check and switch to another usable local
+   * OpenCode account. Defaults to true. Explicit API keys and anonymous
+   * requests are never switched or retried.
+   */
+  readonly autoSwitchAccount?: boolean | undefined;
+  /**
    * Local OpenCode credential id picked in the detail-page card. Empty means
    * the account OpenCode marks active. Stored in this plugin's own volatile
    * row (never in OpenCode's database).
@@ -119,6 +131,7 @@ export interface Config {
 export const Config = z.object({
   apiKey: z.string(),
   useOpenCodeAccount: z.boolean().default(true),
+  autoSwitchAccount: z.boolean().default(true),
   openCodeAccountId: z.string().default("").volatile(),
   hiddenModels: z.array(z.string()).default([]).volatile(),
 });
@@ -683,18 +696,64 @@ function registerSettingsRoutes(ctx: HostContext): void {
 export function apply(ctx: HostContext, config?: Config): void {
   const configuredKey = config?.apiKey?.trim() || undefined;
   const useOpenCodeAccount = config?.useOpenCodeAccount !== false;
+  const autoSwitchAccount = config?.autoSwitchAccount !== false;
   // Priority: explicit plugin key -> OPENCODE_API_KEY -> selected OpenCode
   // account OAuth token (or the active one when no account was picked) ->
   // anonymous `public`. The account list and token are read fresh from
   // OpenCode's local database (read-only), so signing in or switching accounts
   // in OpenCode is picked up without restarting DSH.
   const rawAccountId: unknown = config?.openCodeAccountId;
-  const selectedAccountId = (): string => liveConfigString(rawAccountId);
+  const configuredAccountId = (): string => liveConfigString(rawAccountId);
+  // In-memory selection used when the settings service cannot persist an
+  // automatic switch (or has not updated the live config yet). It is dropped
+  // as soon as the configured value changes, so manual picks always win.
+  let runtimeSelection: { readonly id: string; readonly base: string } | undefined;
+  const currentSelection = (): string => {
+    const configured = configuredAccountId();
+    if (runtimeSelection !== undefined) {
+      if (runtimeSelection.base === configured) return runtimeSelection.id;
+      runtimeSelection = undefined;
+    }
+    return configured;
+  };
+  const selectedAccount = (): { readonly id: string; readonly access: string } | undefined => {
+    if (!useOpenCodeAccount) return undefined;
+    const selection = currentSelection();
+    const records = readOpenCodeAccountRecords();
+    const account =
+      selection === ""
+        ? records.find((record) => record.active)
+        : records.find((record) => record.id === selection);
+    if (account === undefined || !isOpenCodeAccountUsable(account)) return undefined;
+    return { id: account.id, access: account.access };
+  };
+  const switchAccount = async (accountId: string, expectedSelection: string): Promise<boolean> => {
+    if (configuredAccountId() !== expectedSelection) return false;
+    const settings = settingsServiceOf(ctx);
+    if (settings !== undefined) {
+      try {
+        // Same volatile row and operation the account card's POST uses; DSH
+        // feeds the change back into liveConfigString without a restart.
+        await settings.mutate(SETTINGS_NAMESPACE, [
+          { op: "set", path: ["openCodeAccountId"], value: accountId },
+        ]);
+      } catch {
+        // Fall through to the in-memory selection below.
+      }
+    }
+    if (configuredAccountId() === accountId) {
+      runtimeSelection = undefined;
+      return true;
+    }
+    if (configuredAccountId() !== expectedSelection) return false;
+    runtimeSelection = { id: accountId, base: expectedSelection };
+    return true;
+  };
   const hasApiKey = (): boolean => configuredKey !== undefined || (process.env[ZEN_API_KEY_ENV]?.trim() ?? "") !== "";
   const getConfigKey = (): string | undefined =>
     configuredKey ||
     process.env[ZEN_API_KEY_ENV]?.trim() ||
-    (useOpenCodeAccount ? openCodeAccountAccessToken(selectedAccountId() || undefined) : undefined) ||
+    selectedAccount()?.access ||
     undefined;
 
   // Zen's own model list owns WHICH free models exist; the probe says which of
@@ -747,39 +806,65 @@ export function apply(ctx: HostContext, config?: Config): void {
   });
   registerCatalogRoutes(ctx, catalog);
   registerSettingsRoutes(ctx);
+  // One model for every account so the answers compare like for like.
+  // Prefer a model the user can see: the effective list excludes models a
+  // probe judged dead but still includes hidden ones, and a check should
+  // not measure quota against a model the user switched off. If every
+  // effective model is hidden, keep the first effective one rather than
+  // falling back to a model the live list does not offer.
+  const checkModel = (): Model<Api> | undefined => {
+    const effective = catalog.effectiveModels();
+    return (
+      effective.find((candidate) => !isHidden(candidate.id)) ??
+      effective[0] ??
+      (template !== undefined && !isHidden(template.id) ? template : undefined) ??
+      builtinFreeModels().find((candidate) => !isHidden(candidate.id)) ??
+      template ??
+      builtinFreeModels()[0]
+    );
+  };
+  const checkAccountWith = async (apiKey: string, sessionId?: string): Promise<AccountAccessCheck> => {
+    const model = checkModel();
+    if (model === undefined) return { status: "error", reason: "model" };
+    return await checkAccountAccess(model, {
+      provider: provider as unknown as ProbeStreamer,
+      apiKey,
+      ...(sessionId === undefined ? {} : { sessionId }),
+    });
+  };
+  const fallbackSessionKey = randomUUID();
+  const failover = createAccountFailover({
+    readAccounts: readOpenCodeAccountRecords,
+    checkKey: (apiKey, sessionId) => checkAccountWith(apiKey, sessionId),
+    selectedAccount,
+    currentSelection,
+    switchAccount,
+    useOpenCodeAccount,
+    autoSwitchAccount,
+  });
   const accountService = createOpenCodeAccountService({
     priceBook: createPriceBook({}),
-    checkAccount: async (account) => {
-      // One model for every account so the answers compare like for like.
-      // Prefer a model the user can see: the effective list excludes models a
-      // probe judged dead but still includes hidden ones, and a check should
-      // not measure quota against a model the user switched off. If every
-      // effective model is hidden, keep the first effective one rather than
-      // falling back to a model the live list does not offer.
-      const effective = catalog.effectiveModels();
-      const model =
-        effective.find((candidate) => !isHidden(candidate.id)) ??
-        effective[0] ??
-        (template !== undefined && !isHidden(template.id) ? template : undefined) ??
-        builtinFreeModels().find((candidate) => !isHidden(candidate.id)) ??
-        template ??
-        builtinFreeModels()[0];
-      if (model === undefined) return { status: "error", reason: "model" };
-      return await checkAccountAccess(model, {
-        provider: provider as unknown as ProbeStreamer,
-        apiKey: account.access,
-      });
-    },
+    checkAccount: async (account) => await checkAccountWith(account.access),
   });
   registerAccountRoutes(ctx, accountService, () => ({
-    selectedAccountId: selectedAccountId(),
+    selectedAccountId: currentSelection(),
     useOpenCodeAccount,
     apiKeyActive: hasApiKey(),
   }));
 
-  provider = zenProvider(() => undefined, getConfigKey, { catalog });
+  provider = zenProvider(() => fallbackSessionKey, getConfigKey, { catalog });
+  const withFailoverHook = <T extends { readonly sessionId?: unknown } | undefined>(options: T): T => {
+    const sessionKey =
+      typeof options?.sessionId === "string" ? options.sessionId : fallbackSessionKey;
+    const hook: AccountFailoverHook = (inner) => failover.wrap(inner, sessionKey);
+    return { ...(options ?? {}), [ACCOUNT_FAILOVER]: hook } as unknown as T;
+  };
   const filtered = {
     ...provider,
+    stream: ((...args: Parameters<typeof provider.stream>) =>
+      provider.stream(args[0], args[1], withFailoverHook(args[2]))) as typeof provider.stream,
+    streamSimple: ((...args: Parameters<typeof provider.streamSimple>) =>
+      provider.streamSimple(args[0], args[1], withFailoverHook(args[2]))) as typeof provider.streamSimple,
     getModels: () => {
       // D4: lazy revalidation on read, fire-and-forget so a cold catalogue
       // never delays the read that triggered it. A first boot with no cache

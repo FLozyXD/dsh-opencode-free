@@ -134,7 +134,11 @@ a reason. It also looks up the public egress IP once per run from
 checks that actually ran; a failed lookup only omits the IP. It spends
 inference quota only when pressed; opening or refreshing the panel never does,
 and the last per-account verdict, check time and IP stay visible with later
-usage refreshes.
+usage refreshes. A normal request using a local OpenCode account that receives
+a 429 is recovered separately: the plugin first retries once on a fresh
+session, then may check and switch to another healthy local account (enabled
+by default; see
+[Automatic recovery from 429](docs/usage.md#automatic-recovery-from-429)).
 
 On the plugin detail page, enable or hide models and use **Probe now** to check
 availability. Reading the model list also triggers a check once per local day.
@@ -162,7 +166,10 @@ the active one in **Auto** mode, from OpenCode's `opencode.db` read-only and onl
 while it is unexpired; a missing, expired, or unreadable explicit selection
 falls back to anonymous `public` (not another local account). Account requests
 use the same free-tier request shaping as anonymous access, plus OpenCode's
-required system-prompt phrase.
+required system-prompt phrase. The one exception to that explicit-selection
+rule is a real 429 while using a local OpenCode account with
+`autoSwitchAccount` enabled: the plugin may switch to another healthy local
+account, persist that choice in `openCodeAccountId`, and retry the request.
 
 Zen serves only paid models to clients other than OpenCode, and bills them to
 the key's account ([Zen docs, "Endpoints"](https://opencode.ai/docs/zen)). A key
@@ -178,6 +185,7 @@ relying on a shell environment:
   config:
     apiKey: <your Zen key>
     # useOpenCodeAccount: false  # optional: skip the local OpenCode account
+    # autoSwitchAccount: false  # optional: keep session retry, skip account switching
 ```
 
 Reload DSH after changing the configuration. Keep the key and configuration
@@ -253,6 +261,7 @@ Compaction is a separate request.
 | HTTP `200` but no reply | HTTP success is not a completed response. Try another model; preserve the model ID and sanitized error for diagnosis. |
 | Account section shows no quota data | Free-tier accounts do not expose a daily quota API; the note is expected. Go/budget meters appear only where Console reports them. |
 | Account usage is unavailable | Check `opencode.ai` reachability and whether the local account token is expired; press **Refresh usage** after OpenCode renews it. |
+| One conversation keeps returning 429 while **Check quota** says OK | A 429 on a local OpenCode account can be scoped to that conversation's Zen session. The plugin rotates the session and, if that still fails and `autoSwitchAccount` is not disabled, checks and switches to another usable local account. Restarting DSH only clears the in-process session map; it is not required for this recovery. |
 
 Report bugs through [GitHub Issues](https://github.com/x5427876/dsh-opencode-free/issues)
 with your plugin/DSH versions, OS, profile, and sanitized error. Never post keys,

@@ -243,12 +243,11 @@ function base62FromBytes(bytes: Uint8Array, length: number): string {
  */
 const SESSION_IDS = new Map<string, string>();
 const GUARD_FALLBACK_SESSION = randomUUID();
+const ZEN_SESSION_PATTERN = /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
 let sessionTimestamp = -1;
 let sessionCounter = 0;
 
-export function sessionHeader(sessionId: string): string {
-  const existing = SESSION_IDS.get(sessionId);
-  if (existing !== undefined) return existing;
+function nextSessionHeader(): string {
   const timestamp = Math.max(Date.now(), sessionTimestamp);
   if (timestamp !== sessionTimestamp) sessionCounter = 0;
   sessionTimestamp = timestamp;
@@ -258,9 +257,39 @@ export function sessionHeader(sessionId: string): string {
   }
   const encoded = ~(BigInt(sessionTimestamp) * 0x1000n + BigInt(sessionCounter));
   const hex = (encoded & 0xffffffffffffn).toString(16).padStart(12, "0");
-  const id = `ses_${hex}${base62FromBytes(randomBytes(14), 14)}`;
+  return `ses_${hex}${base62FromBytes(randomBytes(14), 14)}`;
+}
+
+export function sessionHeader(sessionId: string): string {
+  const existing = SESSION_IDS.get(sessionId);
+  if (existing !== undefined) return existing;
+  const id = nextSessionHeader();
   SESSION_IDS.set(sessionId, id);
   return id;
+}
+
+/**
+ * A valid `ses_` that is deliberately NOT associated with a DSH session key.
+ * Account checks use it so proving that another account still has quota does
+ * not mint a durable session identity or disturb the running conversation.
+ */
+export function freshSessionHeader(): string {
+  return nextSessionHeader();
+}
+
+/**
+ * Drop the cached identity for one DSH session and mint a replacement. Zen
+ * scopes some free-tier quotas to the `ses_` value, so an unresolved 429 that
+ * is not an account-wide quota must be retried on a fresh session. The old
+ * trace is discarded with it; session headers and trace ids stay consistent.
+ */
+export function rotateSessionHeader(sessionKey: string): string {
+  const previous = SESSION_IDS.get(sessionKey);
+  if (previous !== undefined) {
+    SESSION_IDS.delete(sessionKey);
+    TRACE_IDS.delete(previous);
+  }
+  return sessionHeader(sessionKey);
 }
 
 /** Random valid OpenCode request id (`msg_` + 12 hex + 14 base62). */
@@ -1248,6 +1277,13 @@ export interface ProbeDeps {
   readonly provider: ProbeStreamer;
   /** Effective credential; "public" (the default) exercises the anonymous gate. */
   readonly apiKey?: string | undefined;
+  /**
+   * Optional precomputed `ses_` for an account check. A value in Zen's final
+   * session-id form is used verbatim (and never cached in SESSION_IDS), which
+   * lets failover checks use a disposable session without disturbing the
+   * running DSH conversation.
+   */
+  readonly sessionId?: string | undefined;
   /** Base fetch; defaults to the live global (already identity-guarded). */
   readonly fetchImpl?: typeof fetch | undefined;
   readonly timeoutMs?: number | undefined;
@@ -1444,6 +1480,7 @@ async function probeOnce(model: Model<Api>, deps: ProbeDeps): Promise<ProbeOutco
     // only thing it did change was the channel.
     const stream = deps.provider.streamSimple(model, context, {
       apiKey,
+      ...(deps.sessionId === undefined ? {} : { sessionId: deps.sessionId }),
       maxTokens: deps.maxTokens ?? PROBE_MAX_TOKENS,
       // The default reasoning effort for muse-spark is xhigh; a probe only
       // needs any reply, so it asks for the cheapest one.
@@ -1643,6 +1680,17 @@ export async function checkAccountAccess(
 }
 
 /**
+ * A failover hook is installed by the host plugin on the main provider path
+ * only. It wraps the fetch used by one stream, after the encrypted-content
+ * fallback has been folded in, so the hook may retry a request with a fresh
+ * session or account. Probe and manual account checks deliberately use the
+ * unwrapped base provider: an account check must never recursively check
+ * other accounts or rotate the session it is measuring.
+ */
+export const ACCOUNT_FAILOVER: unique symbol = Symbol("dsh-opencode-free.accountFailover");
+export type AccountFailoverHook = (inner: FetchFunction) => FetchFunction;
+
+/**
  * Key priority: plugin `apiKey` config first, then `OPENCODE_API_KEY`, then
  * anonymous "public".
  */
@@ -1674,13 +1722,24 @@ function compatRequestOptions<T extends StreamOptions>(
         !ZEN_IDENTITY_HEADERS.some((owned) => owned.toLowerCase() === name.toLowerCase()),
     ),
   );
-  const opencodeSession = sessionHeader(options?.sessionId ?? getSessionId() ?? fallbackSession);
+  const requestedSession = options?.sessionId ?? getSessionId() ?? fallbackSession;
+  // Probe/account checks pass a disposable final-form id: honor it as-is so
+  // the check is not entered into SESSION_IDS as if it were a DSH session.
+  const opencodeSession =
+    typeof requestedSession === "string" && ZEN_SESSION_PATTERN.test(requestedSession)
+      ? requestedSession
+      : sessionHeader(String(requestedSession));
   // An explicitly resolved key (config, env, or override) is honored;
   // otherwise anonymous. Authorization is rebuilt from the effective key so a
   // stale incoming header can never mismatch it.
   const rawKey = (options as { apiKey?: unknown } | undefined)?.apiKey;
   const effectiveApiKey = typeof rawKey === "string" && rawKey.trim() ? rawKey : "public";
   const incomingPayload = (options as { onPayload?: unknown } | undefined)?.onPayload;
+  const encryptedFetch = withEncryptedContentFallback(options?.fetch as FetchFunction | undefined, recorder);
+  const failoverHook = (options as { readonly [ACCOUNT_FAILOVER]?: AccountFailoverHook } | undefined)?.[
+    ACCOUNT_FAILOVER
+  ];
+  const fetchWithFailover = typeof failoverHook === "function" ? failoverHook(encryptedFetch) : encryptedFetch;
   return {
     ...options,
     apiKey: effectiveApiKey,
@@ -1691,7 +1750,7 @@ function compatRequestOptions<T extends StreamOptions>(
     sessionId: opencodeSession,
     timeoutMs: options?.timeoutMs ?? 180_000,
     maxRetries: options?.maxRetries ?? 2,
-    fetch: withoutUnresolved429Retry(withEncryptedContentFallback(options?.fetch as FetchFunction | undefined, recorder)) as T["fetch"],
+    fetch: withoutUnresolved429Retry(fetchWithFailover) as T["fetch"],
     // "off" is offered as an explicit level (the user asked to keep it), but
     // pi-ai renders it as `reasoning: { effort: "none" }` by default and as
     // `effort: "off"` when explicitly chosen on the responses channel — two
@@ -1859,7 +1918,6 @@ export function patchCompatDirectTransport(getSessionId: SessionGetter = () => u
  * hosts pass through untouched.
  */
 const FETCH_GUARD_ORIGINAL_KEY = "__dshOpenCodeFreeFetchOriginal";
-const ZEN_SESSION_PATTERN = /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
 
 /** Set DSH_OPENCODE_FREE_DEBUG=1 to log Zen-bound request identity to stderr. */
 function debugLog(message: string): void {
