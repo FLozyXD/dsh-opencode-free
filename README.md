@@ -62,7 +62,7 @@ key.
 
 | Requirement | Version |
 |---|---|
-| DeepSeek Harness | `0.3.0-rc.4` (exact) |
+| DeepSeek Harness | `0.3.0-rc.5` (exact) |
 | Node.js | `^22.19.0` or `>=24.0.0` |
 
 Each release supports exactly one DSH version. Do not ignore peer dependency
@@ -76,7 +76,7 @@ Check your DSH version, then install the pinned package:
 
 ```sh
 dsh --version
-dsh plugin --profile web add dsh-opencode-free@0.9.0
+dsh plugin --profile web add dsh-opencode-free@0.10.0
 ```
 
 Replace `web` with your target profile. If already installed, use the update
@@ -282,9 +282,8 @@ Default tests use fixtures and a temporary `DSH_HOME`; they do not access the
 network or consume inference quota. Live checks are separate and require
 explicit authorization:
 
-- `scripts/reverify.sh` is a legacy diagnostic with outdated request assumptions,
-  not a current admission or key verification test. It sends real requests and
-  is available only from a clone. See the [usage guide](docs/usage.md#verify-the-configured-path).
+- To verify the configured path with one message, see the
+  [usage guide](docs/usage.md#verify-the-configured-path).
 - For actual-host verification and exit-code meanings, see the [compat run guide](docs/compat-run.md).
 - For release history and agent installation procedures, see [GitHub Releases](https://github.com/x5427876/dsh-opencode-free/releases)
   and [AGENTS.md](AGENTS.md).

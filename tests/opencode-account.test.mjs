@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { getCurrentSystemPrompt, normalizeContext } from '@earendil-works/pi-ai'
 import { resolveImageRequestBudget } from '@deepseek-ai/dsh-llm-pi-ai/src/image-policy.ts'
-import { cachePath, writeCacheAtomic } from '../src/catalog.ts'
+import { cachePath, writeCacheAtomic } from '../src/catalog-cache.ts'
 import { Config, apply, freeModels } from '../src/index.ts'
 import {
   OPENCODE_ACCOUNT_TOKEN_PREFIX,
@@ -22,12 +22,12 @@ import {
 import {
   PROVIDER_ID,
   ZEN_API_KEY_ENV,
-  applyAnonymousToolGate,
-  probeModel,
   sessionHeader,
-  swapCompactionPrompt,
-  zenProvider,
-} from '../src/zen-provider.ts'
+} from '../src/zen-identity.ts'
+import { applyAnonymousToolGate } from '../src/zen-admission.ts'
+import { swapCompactionPrompt } from '../src/zen-compaction.ts'
+import { probeModel } from '../src/zen-probe.ts'
+import { zenProvider } from '../src/zen-provider.ts'
 import { scriptedUpstream, textOf, textReply } from './helpers/replay-upstream.mjs'
 
 const ACCOUNT_PHRASE =

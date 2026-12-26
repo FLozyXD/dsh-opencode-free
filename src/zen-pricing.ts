@@ -10,7 +10,7 @@
  *
  * Prices are public data. No account credential is sent to fetch them.
  */
-import { zenListRequest } from "./zen-provider.js";
+import { zenListRequest } from "./zen-identity.js";
 
 /** Price in USD per one million tokens. */
 export interface TokenPrice {

@@ -37,8 +37,8 @@ import {
   rotateSessionHeader,
   sessionHeader,
   sessionIdentity,
-} from "./zen-provider.js";
-import type { AccountAccessCheck } from "./zen-provider.js";
+} from "./zen-identity.js";
+import type { AccountAccessCheck } from "./zen-probe.js";
 
 /** The local account a stream may be switched to. Never logged. */
 export interface AccountFailoverSelection {

@@ -5,15 +5,11 @@ import { join } from 'node:path'
 import net from 'node:net'
 import test from 'node:test'
 import { createCatalog } from '../src/catalog.ts'
-import {
-  catalogTemplate,
-  fetchZenModelIds,
-  isZenNodeRequestOptions,
-  patchGlobalFetchForZen,
-  probeModel,
-  sessionHeader,
-  zenProvider,
-} from '../src/zen-provider.ts'
+import { sessionHeader } from '../src/zen-identity.ts'
+import { catalogTemplate } from '../src/zen-models.ts'
+import { isZenNodeRequestOptions, patchGlobalFetchForZen } from '../src/zen-patches.ts'
+import { probeModel } from '../src/zen-probe.ts'
+import { fetchZenModelIds, zenProvider } from '../src/zen-provider.ts'
 import { OPENCODE_TLS_CIPHERS, zenHttpsFetch } from '../src/zen-tls.ts'
 
 const endpoint = 'https://opencode.ai/inference/openai/v1'
@@ -98,6 +94,7 @@ test('tool-less anonymous requests keep admission declarations without an unsupp
     assert.ok(tools.every(t => Object.keys(t.parameters.properties).length > 0))
     assert.ok(tools.every(t => t.description.includes('Unavailable in this request')))
     assert.equal(tools.find(t => t.name === 'read').parameters.properties.path.type, 'string')
+    assert.equal(tools.find(t => t.name === 'read').parameters.properties.limit.exclusiveMinimum, 0)
     assert.equal(tools.find(t => t.name === 'shell').parameters.properties.command.type, 'string')
   }
 })

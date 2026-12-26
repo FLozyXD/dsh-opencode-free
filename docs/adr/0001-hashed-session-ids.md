@@ -1,6 +1,6 @@
 # 以有效時間編碼生成穩定的 session 身份
 
-**Status**: accepted; supersedes the original hash-time decision in this ADR. The process-lifetime stability rule is amended by [ADR-0011](0011-free-tier-429-session-and-account-recovery.md) for unresolved free-tier 429 recovery.
+**Status**: accepted; supersedes the original hash-time decision in this ADR. The process-lifetime stability rule is amended by [ADR-0013](0013-free-tier-429-session-and-account-recovery.md) for unresolved free-tier 429 recovery.
 
 ## Context
 

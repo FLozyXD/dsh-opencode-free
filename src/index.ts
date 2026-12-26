@@ -1,11 +1,7 @@
 /**
- * DSH host plugin: registers the `opencode-zen-free` provider route on
- * `ctx.llm` via DSH's generic `PiAiAdapter`.
- *
- * Mirrors `pi-opencode-direct` (same Zen identity, same optional-key
- * priority, same encrypted-content retry, same compaction-prompt swap) but
- * expressed as a DSH bundle for `0.3.0-rc.4`: no OpenCode install, no
- * separate server, native pi-ai transports, tools execute through DSH.
+ * DSH host plugin: registers the `opencode-zen-free` provider route on `ctx.llm` through DSH's
+ * generic `PiAiAdapter`, and the routes the panel reads. Requests go straight to Zen over
+ * pi-ai's transports; tools execute through DSH.
  */
 import { resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
 import { PiAiAdapter } from "@deepseek-ai/dsh-llm-pi-ai";
@@ -27,23 +23,18 @@ import { access } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve as resolvePath } from "node:path";
 import { Buffer } from "node:buffer";
-import { cachePath, createCatalog } from "./catalog.js";
-import type { Catalog, FetchLike, FetchLikeResponse } from "./catalog.js";
-import {
-  ACCOUNT_FAILOVER,
-  PROVIDER_ID,
-  ZEN_API_KEY_ENV,
-  builtinFreeModels,
-  builtinKnownApis,
-  catalogTemplate,
-  checkAccountAccess,
-  patchCompatDirectTransport,
-  patchGlobalFetchForZen,
-  patchNodeHttpForZen,
-  probeModel,
-  zenProvider,
-} from "./zen-provider.js";
-import type { AccountAccessCheck, AccountFailoverHook, ProbeStreamer } from "./zen-provider.js";
+import { createCatalog } from "./catalog.js";
+import { cachePath } from "./catalog-cache.js";
+import type { Catalog } from "./catalog.js";
+import type { FetchLike, FetchLikeResponse } from "./catalog-list.js";
+import { ANONYMOUS_KEY, PROVIDER_ID, ZEN_API_KEY_ENV } from "./zen-identity.js";
+import { builtinFreeModels, builtinKnownApis, catalogTemplate } from "./zen-models.js";
+import { patchCompatDirectTransport, patchGlobalFetchForZen, patchNodeHttpForZen } from "./zen-patches.js";
+import { checkAccountAccess, probeModel } from "./zen-probe.js";
+import type { AccountAccessCheck, ProbeStreamer } from "./zen-probe.js";
+import { ACCOUNT_FAILOVER } from "./zen-request.js";
+import type { AccountFailoverHook } from "./zen-request.js";
+import { zenProvider } from "./zen-provider.js";
 import { needsOpenCodeCiphers, zenHttpsFetch } from "./zen-tls.js";
 import { isOpenCodeAccountUsable, readOpenCodeAccountRecords } from "./opencode-account.js";
 import { createAccountFailover } from "./account-failover.js";
@@ -51,41 +42,45 @@ import { createOpenCodeAccountService } from "./opencode-account-usage.js";
 import type { OpenCodeAccountService, OpenCodeSnapshotOptions } from "./opencode-account-usage.js";
 import { createPriceBook } from "./zen-pricing.js";
 
+export { OPENCODE_SUMMARIZATION_PROMPT, swapCompactionPrompt } from "./zen-compaction.js";
 export {
+  ZEN_ACCOUNT_UNRESOLVED_429_GUIDANCE,
+  ZEN_FAILURE_GUIDANCE,
+  ZEN_KEY_UNRESOLVED_429_GUIDANCE,
+  ZEN_TRANSPORT_GUIDANCE,
+  classifyZenFailure,
+  isModelUnavailableFailure,
+} from "./zen-failures.js";
+export {
+  createTransportRecorder,
+  describeTransportCause,
+  isEncryptedContentError,
+  stripStaleReasoning,
+} from "./zen-fetch.js";
+export { mapTransportErrorToGuidance } from "./zen-guidance.js";
+export {
+  ANONYMOUS_KEY,
   BASE_URL,
   OPENCODE_CLIENT,
   OPENCODE_PROJECT,
-  OPENCODE_SUMMARIZATION_PROMPT,
   OPENCODE_USER_AGENT,
+  OPENCODE_CLI_VERSION,
   PROVIDER_ID,
   STATIC_ZEN_HEADERS,
   ZEN_API_KEY_ENV,
-  ZEN_FAILURE_GUIDANCE,
-  ZEN_TRANSPORT_GUIDANCE,
-  builtinFreeModels,
-  builtinKnownApis,
-  catalogTemplate,
-  classifyZenFailure,
-  createTransportRecorder,
-  describeTransportCause,
-  fetchZenModelIds,
-  freeModels,
-  isEncryptedContentError,
-  isModelUnavailableFailure,
-  mapTransportErrorToGuidance,
-  probeModel,
+  freshSessionHeader,
   requestHeader,
   resolveZenApiKey,
+  rotateSessionHeader,
   sessionHeader,
-  stripStaleReasoning,
-  swapCompactionPrompt,
-  zenProvider,
-} from "./zen-provider.js";
-export type { ProbeDeps, ProbeOutcome, ProbeStreamer } from "./zen-provider.js";
+} from "./zen-identity.js";
+export { builtinFreeModels, builtinKnownApis, catalogTemplate } from "./zen-models.js";
+export { ACCOUNT_CHECK_MAX_TOKENS, checkAccountAccess, probeModel } from "./zen-probe.js";
+export { fetchZenModelIds, freeModels, zenProvider } from "./zen-provider.js";
+export type { AccountAccessCheck, ProbeDeps, ProbeOutcome, ProbeStreamer } from "./zen-probe.js";
 
 export const name = "opencode-free";
-// `webServer` backs the two read/refresh routes the detail-page panel reads;
-// the panel is useless without them, and the routes are inert without it.
+// `webServer` backs the routes the panel reads.
 export const inject: readonly string[] = ["llm", "webServer"];
 
 /** Panel routes. The prefix is package-scoped, so it cannot collide. */
@@ -105,25 +100,21 @@ export interface Config {
   /** Use the active local OpenCode OAuth account when no key is configured. Defaults to true. */
   readonly useOpenCodeAccount?: boolean | undefined;
   /**
-   * On a 429 from a local OpenCode account, retry the same account on a fresh
-   * session and, if it still fails, check and switch to another usable local
-   * OpenCode account. Defaults to true. Explicit API keys and anonymous
-   * requests are never switched or retried.
+   * On a 429 from a local OpenCode account, retry the same account on a fresh session and, if it
+   * still fails, check and switch to another usable local OpenCode account. Defaults to true.
+   * Explicit API keys and anonymous requests are never switched or retried.
    */
   readonly autoSwitchAccount?: boolean | undefined;
   /**
-   * Local OpenCode credential id picked in the detail-page card. Empty means
-   * the account OpenCode marks active. Stored in this plugin's own volatile
-   * row (never in OpenCode's database).
+   * Local OpenCode credential id picked in the detail-page card. Empty means the account OpenCode
+   * marks active. Stored in this plugin's own volatile row (never in OpenCode's database).
    */
   readonly openCodeAccountId?:
     | string
     | { readonly get: () => string | undefined }
     | undefined;
-  // Volatile: DSH only serves configForms rows (and accepts live writes) for
-  // volatile fields. Without this flag the detail-page card has no scope and
-  // renders nothing. Cordis delivers a live Volatile ref at runtime; the
-  // plain-array shape below covers tests and non-volatile hosts.
+  // Volatile, or DSH does not serve the panel's form row. DSH passes a live ref; tests and
+  // other hosts may pass a plain array.
   readonly hiddenModels?:
     readonly string[] | { readonly get: () => readonly string[] | undefined } | undefined;
 }
@@ -153,11 +144,9 @@ const PI_AI_AUTH_CONTEXT: AuthContext = Object.freeze({
 });
 
 /**
- * v1 carries no persisted login in DSH: each request resolves the key from
- * plugin config, the environment, or (read-only) OpenCode's local credential
- * database. The store below only satisfies the `PiAiAdapter` seam (which
- * requires an explicit store so a collection rebuild never forgets who is
- * signed in); it holds nothing.
+ * v1 carries no persisted login in DSH: each request resolves the key from plugin config, the
+ * environment, or (read-only) OpenCode's local credential database. The store below only satisfies
+ * the `PiAiAdapter` seam; it holds nothing.
  */
 class EphemeralCredentialStore {
   async read(): Promise<Credential | undefined> {
@@ -218,14 +207,8 @@ function sendJson(res: RouteResponse, code: number, payload: unknown): void {
 }
 
 /**
- * The catalogue payload the panel reads. Names, booleans and one level id per
- * model — never a config value, and never the full model records (which carry
- * request-shaping internals the browser has no use for).
- *
- * One shape for all three routes: the probe route repaints from what it returns,
- * so a panel that got a differently-shaped body would have to re-read anyway.
- * There is no list of unavailable models — a dead model is simply absent from
- * both `visible` and `models`, so there is nothing for the panel to reconcile.
+ * The payload of all three panel routes. Never a config value, and never the full model
+ * records, which carry request-shaping internals.
  */
 function catalogPayload(catalog: Catalog): Record<string, unknown> {
   const snapshot = catalog.current();
@@ -234,27 +217,19 @@ function catalogPayload(catalog: Catalog): Record<string, unknown> {
     models: snapshot.capabilities.map((card) => ({ ...card })),
     source: snapshot.source,
     updatedAt: snapshot.updatedAt,
-    // Usually 0. Non-zero means some conversational entries in Zen's list had
-    // a cost this plugin could not read, so the panel can say the list may be
-    // short rather than leave the user wondering. A diagnostic; those entries
-    // are excluded, never assumed free.
+    // Entries whose cost could not be read. Non-zero means the list may be short.
     unclassified: snapshot.unclassified,
     refreshing: snapshot.refreshing,
-    // Present only once a round has run; the panel treats absence as
-    // "never probed" rather than as a fault.
     ...(snapshot.probedAt === undefined ? {} : { probedAt: snapshot.probedAt }),
     ...(snapshot.probeInconclusive === undefined ? {} : { probeInconclusive: snapshot.probeInconclusive }),
   };
 }
 
 /**
- * The plugin's own read/write face for the two volatile settings the detail
- * card edits. The remote `settings/describe` and `settings/mutate` RPCs are
- * privileged and dsh-relay refuses them for address-granted sessions, so the
- * card cannot write through configForms there. This route runs inside the host
- * process and calls the same settings service locally, which keeps the write
- * path authenticated by the relay but no longer gated by the relay's RPC
- * privilege fence.
+ * The plugin's own read/write face for the two volatile settings the detail card edits. The
+ * remote `settings/describe` and `settings/mutate` RPCs are privileged and dsh-relay refuses
+ * them for address-granted sessions, so the card cannot write through configForms there. This
+ * route runs inside the host process and calls the same settings service locally.
  */
 type SettingsPathOp = {
   readonly op: "set";
@@ -305,8 +280,7 @@ function settingsPayload(settings: SettingsService | undefined): Record<string, 
   if (settings === undefined) return unavailable;
   let row: { readonly ns: string; readonly value?: unknown } | undefined;
   try {
-    // `redactSecrets` keeps a configured API key out of this answer; the card
-    // only needs the two volatile display/selection fields.
+    // `redactSecrets` keeps a configured API key out of this answer.
     row = settings.describe({ redactSecrets: true }).find((candidate) => candidate.ns === SETTINGS_NAMESPACE);
   } catch {
     return unavailable;
@@ -356,18 +330,12 @@ async function readSettingsBody(req: RouteRequest): Promise<unknown> {
 }
 
 /**
- * Same-origin fence for every route that mutates state or spends quota
- * (mirrors dsh-gitbash-shell's `fenceToolRequest`).
+ * Same-origin fence for every route that mutates state or spends quota.
  *
- * A normal browser POST must carry an Origin/Referer matching Host, so a
- * third-party page cannot drive the route. DSH Desktop is an additional
- * trusted caller: its main window is served from `dsh-app://app/`, and the
- * Electron main process validates that origin before forwarding the request
- * to the loopback host. The forwarder then strips `Origin` (and
- * `Sec-Fetch-Site`), so the host sees a loopback Host with either no origin
- * pair or the shell origin in `Referer`. Accepting that shape is what lets
- * the account panel's button work in Desktop without weakening the browser
- * fence.
+ * A normal browser POST must carry an Origin/Referer matching Host. DSH Desktop is an additional
+ * trusted caller: its main window is served from `dsh-app://app/`, and the Electron main process
+ * validates that origin before forwarding. The forwarder strips `Origin`, so the host can see a
+ * loopback Host with no origin pair or `dsh-app://app` in `Referer`.
  */
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "0.0.0.0"]);
 
@@ -384,20 +352,15 @@ function sameOrigin(req: RouteRequest): boolean {
   const headers = req.headers ?? {};
   const host = headers.host ?? "";
   if (host === "") return false;
-  // The Host header must name THIS machine. Comparing Origin against Host only
-  // proves the two agree with each other, and under DNS rebinding an attacker
-  // page at evil.com resolves to 127.0.0.1 — so both headers read evil.com and
-  // the check passes, letting a third-party page drive POST /probe and spend the
-  // shared anonymous bucket. CSRF is still covered (a browser will not forge
-  // Origin cross-origin); this closes the rebinding shape on top of it
-  //.
+  // The Host header must name THIS machine. Otherwise a DNS-rebinding page can make Origin and
+  // Host agree with each other while pointing at evil.com.
   const name = host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0];
   if (!LOCAL_HOSTS.has(name.toLowerCase())) return false;
   const origin = (headers.origin ?? "").trim();
   if (origin === "") {
     const referer = (headers.referer ?? "").trim();
-    // No browser provenance at all: the Desktop forwarder stripped both, or a
-    // local non-browser client called the loopback route directly.
+    // No browser provenance at all: the Desktop forwarder stripped both, or a local non-browser
+    // client called the loopback route directly.
     if (referer === "" || isDesktopAppOrigin(referer)) return true;
     try {
       return new URL(referer).host === host;
@@ -532,23 +495,13 @@ function registerCatalogRoutes(ctx: HostContext, catalog: Catalog): void {
             sendJson(res, 403, { error: "forbidden", reason: "cross-origin" });
             return;
           }
-          // Awaited so the panel repaints from the answer instead of
-          // re-reading a list the sync may not have reached yet.
+          // Awaited, so the panel repaints from the new list.
           catalog
             .forceRefresh()
             .catch(() => undefined)
             .then(() => sendJson(res, 200, catalogPayload(catalog)));
         };
-        // `runProbes`, not `forceProbes`: the button is the user's explicit
-        // "ask upstream now", so the daily gate must not swallow it. (The
-        // automatic daily round is the lazy trigger in apply() instead.)
-        //
-        // One path, two methods. POST STARTS a round and answers at once, with
-        // `running: true` — it no longer waits for the round to finish, because
-        // nothing needs it to. GET answers the live progress; the panel polls it
-        // until `running` goes false and then re-reads the catalogue for the
-        // settled snapshot. GET is read-only like the catalogue read, so it
-        // carries no origin fence; POST keeps the write route's.
+        // POST starts a round and GET reports its progress, which the panel polls.
         const probeHandler: RouteHandler = (req, res) => {
           const method = (req.method ?? "GET").toUpperCase();
           if (method === "GET") {
@@ -563,29 +516,9 @@ function registerCatalogRoutes(ctx: HostContext, catalog: Catalog): void {
             sendJson(res, 403, { error: "forbidden", reason: "cross-origin" });
             return;
           }
-          // Answer IMMEDIATELY, then let the panel follow the round by polling
-          // GET. This used to await the whole round, which made a click on
-          // "Probe now" a request that could stay open for minutes — a round is
-          // one request per model, and a model that hangs holds it for the full
-          // 15s each. Nothing was gained by blocking: the progress endpoint
-          // already reports `running`/`done`/`total` live, and the panel already
-          // re-paints from what the catalogue endpoint says.
-          //
-          // It also removes a failure mode we could not check for: if the host's
-          // web server enforces a request timeout, a multi-minute POST would
-          // fail rather than merely be slow, and the user would be told the
-          // probe request failed when the round was in fact running fine.
-          //
-          // 202 says "accepted, not finished". Deliberately NOT echoing the
-          // progress reading: a round sets `running` only after it has asked Zen
-          // what it serves, so a reading taken here is the PRE-round one, and a
-          // panel that adopted it would conclude the round had already finished
-          // and stop following it. The progress endpoint is the single owner of
-          // round lifecycle; the POST's only job is to say it started.
-          //
-          // Failures are swallowed, as before: the round is designed to conclude
-          // nothing without that being an error (D5), and it must never reject
-          // into a 5xx or an unhandled rejection now that nothing awaits it.
+          // 202 at once: a round sends one request per model and can outlast the host's request
+          // timeout. The body carries no progress, because `running` is not set yet and the
+          // panel would read the round as finished.
           void catalog.forceProbes().catch(() => undefined);
           sendJson(res, 202, catalogPayload(catalog));
         };
@@ -600,14 +533,13 @@ function registerCatalogRoutes(ctx: HostContext, catalog: Catalog): void {
               try {
                 dispose();
               } catch {
-                // Best effort: another instance already released the route.
               }
             }
           },
           "opencode-free: catalogue routes",
         );
       } catch (error) {
-        // A missing route degrades the panel only; the provider still works.
+        // A missing route degrades the panel only.
         console.warn(`opencode-free: catalogue routes failed: ${(error as Error)?.message ?? error}`);
       }
     });
@@ -617,13 +549,8 @@ function registerCatalogRoutes(ctx: HostContext, catalog: Catalog): void {
 }
 
 /**
- * Register the card's local settings read/write route.
- *
- * It is deliberately separate from the catalogue routes: those never expose a
- * config value, while this one exposes exactly the two volatile fields the card
- * edits and accepts writes for those same fields. Both are namespaced by the
- * plugin's own profile entry, so a relay session cannot use it to reach any
- * other plugin's configuration.
+ * Register the card's local settings read/write route. It exposes only the two volatile fields
+ * the card edits, namespaced by the plugin's own profile entry.
  */
 function registerSettingsRoutes(ctx: HostContext): void {
   try {
@@ -697,16 +624,12 @@ export function apply(ctx: HostContext, config?: Config): void {
   const configuredKey = config?.apiKey?.trim() || undefined;
   const useOpenCodeAccount = config?.useOpenCodeAccount !== false;
   const autoSwitchAccount = config?.autoSwitchAccount !== false;
-  // Priority: explicit plugin key -> OPENCODE_API_KEY -> selected OpenCode
-  // account OAuth token (or the active one when no account was picked) ->
-  // anonymous `public`. The account list and token are read fresh from
-  // OpenCode's local database (read-only), so signing in or switching accounts
-  // in OpenCode is picked up without restarting DSH.
+  // Priority: explicit plugin key -> OPENCODE_API_KEY -> selected OpenCode account OAuth token
+  // (or the active account when none was picked) -> anonymous `public`.
   const rawAccountId: unknown = config?.openCodeAccountId;
   const configuredAccountId = (): string => liveConfigString(rawAccountId);
-  // In-memory selection used when the settings service cannot persist an
-  // automatic switch (or has not updated the live config yet). It is dropped
-  // as soon as the configured value changes, so manual picks always win.
+  // In-memory selection used when the settings service cannot persist an automatic switch. It is
+  // dropped as soon as the configured value changes, so manual picks always win.
   let runtimeSelection: { readonly id: string; readonly base: string } | undefined;
   const currentSelection = (): string => {
     const configured = configuredAccountId();
@@ -732,8 +655,8 @@ export function apply(ctx: HostContext, config?: Config): void {
     const settings = settingsServiceOf(ctx);
     if (settings !== undefined) {
       try {
-        // Same volatile row and operation the account card's POST uses; DSH
-        // feeds the change back into liveConfigString without a restart.
+        // Same volatile row and operation the account card's POST uses; DSH feeds the change back
+        // into liveConfigString without a restart.
         await settings.mutate(SETTINGS_NAMESPACE, [
           { op: "set", path: ["openCodeAccountId"], value: accountId },
         ]);
@@ -749,30 +672,16 @@ export function apply(ctx: HostContext, config?: Config): void {
     runtimeSelection = { id: accountId, base: expectedSelection };
     return true;
   };
-  const hasApiKey = (): boolean => configuredKey !== undefined || (process.env[ZEN_API_KEY_ENV]?.trim() ?? "") !== "";
+  const hasApiKey = (): boolean =>
+    configuredKey !== undefined || (process.env[ZEN_API_KEY_ENV]?.trim() ?? "") !== "";
   const getConfigKey = (): string | undefined =>
     configuredKey ||
     process.env[ZEN_API_KEY_ENV]?.trim() ||
     selectedAccount()?.access ||
     undefined;
 
-  // Zen's own model list owns WHICH free models exist; the probe says which of
-  // them actually answer. Built eagerly so the provider, the picker and the panel share one instance:
-  // nobody here keeps a second copy of the list.
   const template = catalogTemplate();
-  // The probe is the one thing that needs the provider, and the provider needs
-  // the catalogue, so the two are wired by handing `createCatalog` a closure
-  // that reads `provider` at call time. There is still exactly one owner of the
-  // verdicts (the catalogue) and one owner of transport (the provider): the
-  // provider is asked for a conclusion, it never remembers one.
-  // hiddenModels arrives as a live Volatile ref under DSH (see Config docs
-  // above); unwrap tolerantly so plain arrays keep working in tests.
-  //
-  // Read LIVE, every time. A one-shot Set goes stale the moment a toggle
-  // changes, and then two answers to "is this model shown" disagree — the
-  // picker filters by the snapshot, the probe round by the disk — which is how
-  // a probe ends up measuring a model the user cannot see, or misses one they
-  // can. One reader, consulted by both.
+  // `hiddenModels` is read live, so the picker and a probe round always agree on it.
   const rawHidden: unknown = config?.hiddenModels;
   const hiddenGet =
     typeof rawHidden === "object" && rawHidden !== null && "get" in rawHidden
@@ -789,29 +698,23 @@ export function apply(ctx: HostContext, config?: Config): void {
     template: template ?? builtinFreeModels()[0]!,
     knownApis: builtinKnownApis(),
     cachePath: cachePath(),
-    // A round spends the shared anonymous bucket, so it only asks about the
-    // models the user has switched ON: probing a model they hid is quota spent
-    // on an answer they will never read, and it crowds out the ones they will.
     hidden: isHidden,
     fetchImpl: ((url, init) =>
       fetch(url, init as RequestInit) as unknown as Promise<FetchLikeResponse>) as FetchLike,
     now: Date.now,
-    // Never rejects: `probeModel` converts every failure mode, including a
-    // thrown transport error, into a three-state conclusion.
+    // The provider needs the catalogue and the probe needs the provider, so this closure reads
+    // `provider` at call time.
     probe: async (model) =>
       await probeModel(model, {
         provider: provider as unknown as ProbeStreamer,
-        apiKey: getConfigKey() ?? "public",
+        apiKey: getConfigKey() ?? ANONYMOUS_KEY,
       }),
   });
   registerCatalogRoutes(ctx, catalog);
   registerSettingsRoutes(ctx);
-  // One model for every account so the answers compare like for like.
-  // Prefer a model the user can see: the effective list excludes models a
-  // probe judged dead but still includes hidden ones, and a check should
-  // not measure quota against a model the user switched off. If every
-  // effective model is hidden, keep the first effective one rather than
-  // falling back to a model the live list does not offer.
+  // One model for every account so the answers compare like for like. Prefer a visible effective
+  // model; if every effective model is hidden, keep the first effective one rather than falling
+  // back to a model the live list does not offer.
   const checkModel = (): Model<Api> | undefined => {
     const effective = catalog.effectiveModels();
     return (
@@ -866,23 +769,15 @@ export function apply(ctx: HostContext, config?: Config): void {
     streamSimple: ((...args: Parameters<typeof provider.streamSimple>) =>
       provider.streamSimple(args[0], args[1], withFailoverHook(args[2]))) as typeof provider.streamSimple,
     getModels: () => {
-      // D4: lazy revalidation on read, fire-and-forget so a cold catalogue
-      // never delays the read that triggered it. A first boot with no cache
-      // legitimately reports no models until the first sync lands.
+      // Fire-and-forget, so a cold catalogue never delays the read that refreshes it.
       void catalog.ensureFresh().catch(() => undefined);
-      // D2: one availability round per local day, triggered the same way.
-      // Gated on a real list first: with none adopted there is nothing to
-      // probe, and a round would only stamp the day as done. `runProbes`
-      // no-ops when today's round already ran, so this stays a single cheap
-      // check per read.
+      // One round per local day, started the same way; without a list there is nothing to
+      // probe.
       const snapshot = catalog.current();
       if (snapshot.source !== "none") void catalog.runProbes().catch(() => undefined);
       return provider.getModels().filter((m) => !isHidden(m.id));
     },
-    // Required by the pi-ai Provider interface, so it stays even though this
-    // host never calls it (zen-provider.ts records the verification). It is a
-    // pass-through, not a second implementation: the gate work lives in the
-    // catalogue, and both entry points now share one admissibility rule.
+    // Required by the pi-ai Provider interface; DSH never calls it.
     refreshModels: (c: unknown) => (provider as { refreshModels: (c: unknown) => unknown }).refreshModels(c),
   };
   const auth = Object.freeze({
@@ -915,43 +810,32 @@ export function apply(ctx: HostContext, config?: Config): void {
     auth,
     resolveApiKey: async (route: string) => {
       if (route !== PROVIDER_ID) return undefined;
-      // No try/catch: getConfigKey() is config-or-env-or-account-or-"public"
-      // and cannot throw. The catch was unreachable and advertised an
-      // AUTH_FAILED class that could never be produced.
-      return getConfigKey() ?? "public";
+      return getConfigKey() ?? ANONYMOUS_KEY;
     },
     resolveAttachments: () => ctx.get("attachments"),
   } as unknown as PiAiAdapterOptions);
   ctx.llm.registerAdapter([PROVIDER_ID], adapter);
 
-  // Cover side-channels that bypass Models (direct compat transport, Pi core
-  // flows calling fetch, axios/node-fetch style callers): same Zen identity,
-  // no per-user config. Never let a side-channel patch failure break provider
-  // registration.
-  //
-  // The three process-global patches hand back a restore function, and the host's
-  // lifecycle convention (`ctx.effect`, the same one the catalogue routes already
-  // use) is what puts them back. Without this, disabling the plugin left
-  // `globalThis.fetch` and `node:http`/`node:https` wrapped for the rest of the
-  // process — affecting the host and every other plugin, with no way to tell
-  //.
+  // Requests that bypass the provider (compat transport, fetch, node:http) get the same Zen
+  // identity. A failed patch must not break registration, and disposing the plugin undoes the
+  // patches, which are process-wide.
   const restoreTransport: Array<() => void> = [];
   try {
     restoreTransport.push(patchCompatDirectTransport(() => undefined));
   } catch {
-    // Main-path streaming still works without the compat patch.
+    // The provider still works without it.
   }
   try {
     restoreTransport.push(
       patchGlobalFetchForZen(() => undefined, needsOpenCodeCiphers() ? zenHttpsFetch : undefined),
     );
   } catch {
-    // Wrappers above already cover the known paths.
+    // The known paths are already covered.
   }
   try {
     restoreTransport.push(patchNodeHttpForZen(() => undefined));
   } catch {
-    // Fetch-level coverage above is the common case.
+    // Fetch covers the common case.
   }
   ctx.effect(
     () => () => {
@@ -959,7 +843,7 @@ export function apply(ctx: HostContext, config?: Config): void {
         try {
           restore();
         } catch {
-          // Best effort: another instance may have already unwrapped.
+          // Best effort.
         }
       }
     },

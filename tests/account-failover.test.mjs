@@ -3,12 +3,12 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { createAccountFailover } from '../src/account-failover.ts'
 import {
-  ACCOUNT_FAILOVER,
   freshSessionHeader,
   rotateSessionHeader,
   sessionHeader,
-  zenProvider,
-} from '../src/zen-provider.ts'
+} from '../src/zen-identity.ts'
+import { ACCOUNT_FAILOVER } from '../src/zen-request.ts'
+import { zenProvider } from '../src/zen-provider.ts'
 import { scriptedUpstream, textReply, textOf } from './helpers/replay-upstream.mjs'
 
 const SESSION = /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/
