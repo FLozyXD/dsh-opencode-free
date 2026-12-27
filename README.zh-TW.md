@@ -92,8 +92,9 @@ dsh plugin --profile web remove dsh-opencode-free
 更新間隔、探測結果、快取復原與 key 驗證方式，請見[使用指南](docs/usage.zh-TW.md)。
 
 模型選單顯示當前目錄，不採用固定模型清單。上下文大小、圖片支援與推理等級取自
-各模型已發布的資料；但 `deepseek-v4.1-flash-free` 的本機覆寫會提供 1,000,000 token
-上下文與 384,000 token 輸出上限。更新失敗時保留快取；沒有快取時，退回 pi-ai 內建的模型集。
+各模型已發布的資料；但 `deepseek-v4.1-flash-free` 的免費後端會在提示超過約 330,000 token 時拒絕，
+因此其上下文視窗由本機覆寫為 330,000 token，輸出上限沿用已發布的 32,000 token。
+更新失敗時保留快取；沒有快取時，退回 pi-ai 內建的模型集。
 
 詳情頁也提供本機 OpenCode 帳號區塊。選取帳號（或**自動**）只會寫入本插件的
 `openCodeAccountId` 設定，不會在 OpenCode 內切換帳號，也不會編輯 `opencode.db`。
