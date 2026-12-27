@@ -13,7 +13,8 @@ This guide covers catalogue refresh, probes, cache recovery, and optional keys.
   A model is free when it is a chat model and every declared price is zero.
   The one exception is `deepseek-v4.1-flash-free`: its free backend rejects prompts
   above about 330,000 tokens, so its context window is overridden locally to
-  330,000 tokens; its output limit follows the published 32,000 tokens.
+  330,000 tokens, and its output cap is raised locally to 128,000 tokens (the
+  official catalogue lists 32,000).
   Listing requests do not consume inference quota.
 - Refreshes are lazy: after 30 minutes the next catalogue read refreshes the
   list. It is not a promise of a background update at an exact time. The

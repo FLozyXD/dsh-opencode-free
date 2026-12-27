@@ -74,17 +74,19 @@ export interface DerivedCatalog {
 }
 
 /**
- * Local context override for the free DeepSeek model. The official catalogue advertises 200K
+ * Local limit overrides for the free DeepSeek model. The official catalogue advertises 200K
  * context and 32K output, but the free backend still accepts prompts around 294K and rejects them
- * near ~330K with `context_length_exceeded`. DSH derives its compaction threshold from
- * `contextWindow`, so exposing the paid route's 1M delayed compaction to ~900K, after the provider
- * had already started rejecting requests. Keep the measured free window and the published output
- * limit; the single derivation point makes cached and freshly fetched catalogues agree.
+ * near ~330K with `context_length_exceeded`; its completion budget is raised to 128K, the largest
+ * value published for this free route (the paid route and native model go higher). DSH derives
+ * its compaction threshold from `contextWindow`, so exposing the paid route's 1M delayed
+ * compaction to ~900K, after the provider had already started rejecting requests. Keep the
+ * measured free window here and the larger output cap; the single derivation point makes cached
+ * and freshly fetched catalogues agree.
  */
 const MODEL_LIMIT_OVERRIDES: Readonly<
   Record<string, { readonly contextWindow?: number; readonly maxTokens?: number }>
 > = {
-  "deepseek-v4.1-flash-free": { contextWindow: 330_000, maxTokens: 32_000 },
+  "deepseek-v4.1-flash-free": { contextWindow: 330_000, maxTokens: 128_000 },
 };
 
 /**
