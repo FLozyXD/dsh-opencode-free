@@ -5,8 +5,8 @@
  * is $0 on the free tier. To make the saved value visible, this module reads
  * prices published by Zen's own model list (the same list the catalogue
  * already treats as the source of truth). DeepSeek models use the official
- * DeepSeek API prices embedded below; other free models use their paid Zen
- * counterpart when one exists.
+ * DeepSeek API price schedule embedded below, effective by usage time; other
+ * free models use their paid Zen counterpart when one exists.
  *
  * Prices are public data. No account credential is sent to fetch them.
  */
@@ -21,38 +21,179 @@ export interface TokenPrice {
   readonly cacheWrite1hPerMillion: number;
 }
 
-/**
- * Official DeepSeek API USD prices per million tokens, peak rates.
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+const V4_PREVIEW_AT = Date.UTC(2026, 3, 24, 0, 0, 0);
+const V4_PRICING_AT = Date.UTC(2026, 7, 16, 16, 0, 0);
+const V41_FLASH_PRICING_AT = Date.UTC(2026, 8, 10, 4, 0, 0);
+
+type DeepSeekOfficialModel = "deepseek-v4-flash" | "deepseek-flash" | "deepseek-v4-pro";
+
+interface DeepSeekRate {
+  readonly cacheHit: number;
+  readonly cacheMiss: number;
+  readonly output: number;
+}
+
+interface DeepSeekPricePeriod {
+  readonly from: number;
+  readonly until?: number;
+  /** Peak-hour rate; for a flat period this equals the off-peak rate. */
+  readonly peak: DeepSeekRate;
+  readonly offPeak: DeepSeekRate;
+}
+
+/*
+ * Official DeepSeek API USD prices per million tokens, by effective UTC time.
  *
- * Source: https://api-docs.deepseek.com/quick_start/pricing (read 2026-12-20).
+ * Sources (read 2026-12-28):
+ * - https://api-docs.deepseek.com/quick_start/pricing
+ * - https://api-docs.deepseek.com/news/news260424/ (V4 launch, 2026-04-24)
+ * - https://api-docs.deepseek.com/news/news260813/ (peak/off-peak from 2026-08-16 16:00 UTC)
+ * - https://api-docs.deepseek.com/news/news260910/ (V4.1 Flash from 2026-09-10 04:00 UTC)
+ *
  * DeepSeek bills only cache-hit input, cache-miss input and output. It has no
  * separate cache-write rate, so written prompt tokens use the cache-miss input
- * rate. Peak rates are used because the usage export has day granularity only,
- * so the cheaper off-peak rate cannot be selected reliably. Peak rates keep the
- * estimate from understating the saving.
+ * rate. The usage export is per UTC day, so each day is priced at the average
+ * of its hourly rates: on weekdays 7 of 24 hours are peak and the rest
+ * off-peak; weekends and Chinese public holidays are off-peak all day.
  */
-const DEEPSEEK_OFFICIAL_PRICES: ReadonlyMap<string, TokenPrice> = new Map([
-  [
-    "deepseek-flash",
-    {
-      inputPerMillion: 0.3,
-      outputPerMillion: 1.2,
-      cacheReadPerMillion: 0.006,
-      cacheWrite5mPerMillion: 0.3,
-      cacheWrite1hPerMillion: 0.3,
-    },
+const FLAT_V4_FLASH: DeepSeekRate = { cacheHit: 0.028, cacheMiss: 0.14, output: 0.28 };
+const FLAT_V4_PRO: DeepSeekRate = { cacheHit: 0.145, cacheMiss: 1.74, output: 3.48 };
+const PEAK_V4_FLASH: DeepSeekRate = { cacheHit: 0.014, cacheMiss: 0.44, output: 1.32 };
+const OFF_PEAK_V4_FLASH: DeepSeekRate = { cacheHit: 0.007, cacheMiss: 0.22, output: 0.66 };
+const PEAK_V4_PRO: DeepSeekRate = { cacheHit: 0.044, cacheMiss: 1.32, output: 3.96 };
+const OFF_PEAK_V4_PRO: DeepSeekRate = { cacheHit: 0.022, cacheMiss: 0.66, output: 1.98 };
+const PEAK_V41_FLASH: DeepSeekRate = { cacheHit: 0.006, cacheMiss: 0.3, output: 1.2 };
+const OFF_PEAK_V41_FLASH: DeepSeekRate = { cacheHit: 0.003, cacheMiss: 0.15, output: 0.6 };
+
+const DEEPSEEK_PRICE_PERIODS: Readonly<Record<DeepSeekOfficialModel, readonly DeepSeekPricePeriod[]>> = {
+  "deepseek-v4-flash": [
+    { from: V4_PREVIEW_AT, until: V4_PRICING_AT, peak: FLAT_V4_FLASH, offPeak: FLAT_V4_FLASH },
+    { from: V4_PRICING_AT, until: V41_FLASH_PRICING_AT, peak: PEAK_V4_FLASH, offPeak: OFF_PEAK_V4_FLASH },
   ],
-  [
-    "deepseek-v4-pro",
-    {
-      inputPerMillion: 1.32,
-      outputPerMillion: 3.96,
-      cacheReadPerMillion: 0.044,
-      cacheWrite5mPerMillion: 1.32,
-      cacheWrite1hPerMillion: 1.32,
-    },
+  "deepseek-v4-pro": [
+    { from: V4_PREVIEW_AT, until: V4_PRICING_AT, peak: FLAT_V4_PRO, offPeak: FLAT_V4_PRO },
+    { from: V4_PRICING_AT, peak: PEAK_V4_PRO, offPeak: OFF_PEAK_V4_PRO },
   ],
-]);
+  "deepseek-flash": [
+    { from: V41_FLASH_PRICING_AT, peak: PEAK_V41_FLASH, offPeak: OFF_PEAK_V41_FLASH },
+  ],
+};
+
+function utcDayOf(at: number): string {
+  return new Date(at).toISOString().slice(0, 10);
+}
+
+const CHINA_PUBLIC_HOLIDAYS: ReadonlySet<string> = (() => {
+  const dates: readonly (readonly [number, number])[] = [
+    [Date.UTC(2026, 0, 1), Date.UTC(2026, 0, 3)],
+    [Date.UTC(2026, 1, 15), Date.UTC(2026, 1, 23)],
+    [Date.UTC(2026, 3, 4), Date.UTC(2026, 3, 6)],
+    [Date.UTC(2026, 4, 1), Date.UTC(2026, 4, 5)],
+    [Date.UTC(2026, 5, 19), Date.UTC(2026, 5, 21)],
+    [Date.UTC(2026, 8, 25), Date.UTC(2026, 8, 27)],
+    [Date.UTC(2026, 9, 1), Date.UTC(2026, 9, 7)],
+    [Date.UTC(2027, 0, 1), Date.UTC(2027, 0, 3)],
+    [Date.UTC(2027, 1, 5), Date.UTC(2027, 1, 13)],
+    [Date.UTC(2027, 3, 3), Date.UTC(2027, 3, 5)],
+    [Date.UTC(2027, 4, 1), Date.UTC(2027, 4, 5)],
+    [Date.UTC(2027, 5, 9), Date.UTC(2027, 5, 9)],
+    [Date.UTC(2027, 8, 15), Date.UTC(2027, 8, 15)],
+    [Date.UTC(2027, 9, 1), Date.UTC(2027, 9, 7)],
+  ];
+  const days = new Set<string>();
+  for (const [from, to] of dates) {
+    for (let at = from; at <= to; at += DAY_MS) days.add(utcDayOf(at));
+  }
+  return days;
+})();
+
+function isPeakHour(at: number): boolean {
+  const date = new Date(at);
+  const weekday = date.getUTCDay();
+  if (weekday === 0 || weekday === 6) return false;
+  if (CHINA_PUBLIC_HOLIDAYS.has(utcDayOf(at))) return false;
+  const hour = date.getUTCHours();
+  return (hour >= 1 && hour < 4) || (hour >= 6 && hour < 10);
+}
+
+function deepSeekModelBase(model: string): string {
+  return model.endsWith("-free") ? model.slice(0, -"-free".length) : model;
+}
+
+function deepSeekOfficialModelAt(model: string, at: number): DeepSeekOfficialModel | undefined {
+  const base = deepSeekModelBase(model);
+  if (base === "deepseek-v4-pro" || base.startsWith("deepseek-v4-pro-")) return "deepseek-v4-pro";
+  if (base === "deepseek-flash" || base.startsWith("deepseek-v4.1-flash")) return "deepseek-flash";
+  if (base === "deepseek-v4-flash" || base.startsWith("deepseek-v4-flash-")) {
+    // The legacy V4 Flash names route to V4.1 Flash from the 2026-09-10 cutover.
+    return at < V41_FLASH_PRICING_AT ? "deepseek-v4-flash" : "deepseek-flash";
+  }
+  return undefined;
+}
+
+function isDeepSeekOfficialModel(model: string): boolean {
+  return deepSeekOfficialModelAt(model, V41_FLASH_PRICING_AT) !== undefined;
+}
+
+function deepSeekPeriodFor(model: DeepSeekOfficialModel, at: number): DeepSeekPricePeriod | undefined {
+  for (const period of DEEPSEEK_PRICE_PERIODS[model]) {
+    if (at >= period.from && (period.until === undefined || at < period.until)) return period;
+  }
+  return undefined;
+}
+
+function timeOf(at: number | string | Date | undefined): number {
+  if (at === undefined) return Date.now();
+  if (typeof at === "number") return at;
+  if (at instanceof Date) return at.getTime();
+  const text = /^\d{4}-\d{2}-\d{2}$/.test(at) ? `${at}T00:00:00.000Z` : at;
+  return Date.parse(text);
+}
+
+/**
+ * Official DeepSeek price for one UTC day, averaged over the day's hourly
+ * peak/off-peak rates. A day that straddles a price revision is averaged hour
+ * by hour; unpriced hours (before a model's effective date) are skipped.
+ */
+function officialDeepSeekPriceFor(model: string, at: number): ReferencePrice | undefined {
+  if (!Number.isFinite(at)) return undefined;
+  const dayStart = Math.floor(at / DAY_MS) * DAY_MS;
+  let input = 0;
+  let output = 0;
+  let cacheRead = 0;
+  let cacheWrite5m = 0;
+  let cacheWrite1h = 0;
+  let pricedHours = 0;
+  let basis: DeepSeekOfficialModel | undefined;
+  for (let hour = 0; hour < 24; hour++) {
+    const moment = dayStart + hour * HOUR_MS;
+    const official = deepSeekOfficialModelAt(model, moment);
+    if (official === undefined) continue;
+    const period = deepSeekPeriodFor(official, moment);
+    if (period === undefined) continue;
+    const rate = isPeakHour(moment) ? period.peak : period.offPeak;
+    input += rate.cacheMiss;
+    output += rate.output;
+    cacheRead += rate.cacheHit;
+    cacheWrite5m += rate.cacheMiss;
+    cacheWrite1h += rate.cacheMiss;
+    pricedHours += 1;
+    basis = official;
+  }
+  if (pricedHours === 0 || basis === undefined) return undefined;
+  return {
+    price: {
+      inputPerMillion: input / pricedHours,
+      outputPerMillion: output / pricedHours,
+      cacheReadPerMillion: cacheRead / pricedHours,
+      cacheWrite5mPerMillion: cacheWrite5m / pricedHours,
+      cacheWrite1hPerMillion: cacheWrite1h / pricedHours,
+    },
+    basis,
+  };
+}
 
 const EMPTY_PRICES: ReadonlyMap<string, TokenPrice> = new Map();
 
@@ -212,35 +353,19 @@ export function parseZenPriceList(body: unknown): Map<string, TokenPrice> | null
   return readableChats === 0 ? null : prices;
 }
 
-function officialDeepSeekPriceFor(model: string): ReferencePrice | undefined {
-  const base = model.endsWith("-free") ? model.slice(0, -"-free".length) : model;
-  let official: string | undefined;
-  if (
-    base === "deepseek-flash" ||
-    base.startsWith("deepseek-v4-flash") ||
-    base.startsWith("deepseek-v4.1-flash")
-  ) {
-    official = "deepseek-flash";
-  } else if (base === "deepseek-v4-pro" || base.startsWith("deepseek-v4-pro-")) {
-    official = "deepseek-v4-pro";
-  }
-  if (official === undefined) return undefined;
-  const price = DEEPSEEK_OFFICIAL_PRICES.get(official);
-  return price === undefined ? undefined : { price, basis: official };
-}
-
 /**
  * Resolve the reference price for a usage-export model id. DeepSeek ids (and
- * their `-free` forms) use the official DeepSeek API price; other paid ids use
- * their own published Zen price, and a `-free` id falls back to the same id
- * without the suffix when that paid model is published.
+ * their `-free` forms) use the official DeepSeek API price effective for the
+ * UTC day containing `at`; other paid ids use their own published Zen price,
+ * and a `-free` id falls back to the same id without the suffix when that paid
+ * model is published.
  */
 export function referencePriceFor(
   model: string,
   prices: ReadonlyMap<string, TokenPrice>,
+  at?: number | string | Date,
 ): ReferencePrice | undefined {
-  const official = officialDeepSeekPriceFor(model);
-  if (official !== undefined) return official;
+  if (isDeepSeekOfficialModel(model)) return officialDeepSeekPriceFor(model, timeOf(at));
   const exact = prices.get(model);
   if (exact !== undefined) return { price: exact, basis: model };
   if (model.endsWith("-free")) {
@@ -262,23 +387,16 @@ export function costOf(tokens: TokenUsage, price: TokenPrice): number {
   ) / 1_000_000;
 }
 
-/**
- * Total the estimated value of every priced model and count the tokens that
- * could not be priced, so the panel can say what the estimate leaves out.
- * When `prices` is null (the Zen list is unavailable), only models with an
- * embedded official price are estimated; the result is null when none of the
- * models could be priced, so callers omit the estimate instead of showing $0.
- */
-export function estimateSavedUsage(
+function rawEstimate(
   byModel: ReadonlyMap<string, TokenUsage>,
-  prices: ReadonlyMap<string, TokenPrice> | null,
-): SavedEstimate | null {
+  zenPrices: ReadonlyMap<string, TokenPrice>,
+  at: number,
+): { savedUsd: number; unpricedTokens: number; pricedModels: number } {
   let savedUsd = 0;
   let unpricedTokens = 0;
   let pricedModels = 0;
-  const zenPrices = prices ?? EMPTY_PRICES;
   for (const [model, tokens] of byModel) {
-    const reference = referencePriceFor(model, zenPrices);
+    const reference = referencePriceFor(model, zenPrices, at);
     if (reference === undefined) {
       unpricedTokens +=
         tokens.inputTokens +
@@ -291,11 +409,56 @@ export function estimateSavedUsage(
     pricedModels += 1;
     savedUsd += costOf(tokens, reference.price);
   }
-  if (prices === null && pricedModels === 0) return null;
+  return { savedUsd, unpricedTokens, pricedModels };
+}
+
+function finishEstimate(
+  raw: { savedUsd: number; unpricedTokens: number; pricedModels: number },
+  prices: ReadonlyMap<string, TokenPrice> | null,
+): SavedEstimate | null {
+  if (prices === null && raw.pricedModels === 0) return null;
   return {
-    savedUsd: Math.round(savedUsd * 1_000_000) / 1_000_000,
-    unpricedTokens: Math.round(unpricedTokens),
+    savedUsd: Math.round(raw.savedUsd * 1_000_000) / 1_000_000,
+    unpricedTokens: Math.round(raw.unpricedTokens),
   };
+}
+
+/**
+ * Total the estimated value of every priced model and count the tokens that
+ * could not be priced, so the panel can say what the estimate leaves out.
+ * `at` selects the UTC day whose DeepSeek prices apply (default: now). When
+ * `prices` is null (the Zen list is unavailable), only DeepSeek models are
+ * estimated; the result is null when none of the models could be priced, so
+ * callers omit the estimate instead of showing $0.
+ */
+export function estimateSavedUsage(
+  byModel: ReadonlyMap<string, TokenUsage>,
+  prices: ReadonlyMap<string, TokenPrice> | null,
+  at?: number | string | Date,
+): SavedEstimate | null {
+  const raw = rawEstimate(byModel, prices ?? EMPTY_PRICES, timeOf(at));
+  return finishEstimate(raw, prices);
+}
+
+/**
+ * Price usage split by UTC day, applying each day's official DeepSeek prices
+ * and keeping unpriced tokens from every day in one total.
+ */
+export function estimateSavedUsageByDay(
+  byDay: ReadonlyMap<string, ReadonlyMap<string, TokenUsage>>,
+  prices: ReadonlyMap<string, TokenPrice> | null,
+): SavedEstimate | null {
+  const zenPrices = prices ?? EMPTY_PRICES;
+  let savedUsd = 0;
+  let unpricedTokens = 0;
+  let pricedModels = 0;
+  for (const [day, byModel] of byDay) {
+    const raw = rawEstimate(byModel, zenPrices, timeOf(day));
+    savedUsd += raw.savedUsd;
+    unpricedTokens += raw.unpricedTokens;
+    pricedModels += raw.pricedModels;
+  }
+  return finishEstimate({ savedUsd, unpricedTokens, pricedModels }, prices);
 }
 
 function timeoutSignal(ms: number): AbortSignal | undefined {

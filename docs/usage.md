@@ -138,18 +138,26 @@ The same section shows per-account activity and quota:
   read/write and total tokens. Instead of the billed cost (`$0` on the free
   tier), each account shows the estimated value saved on zero-cost tokens.
   DeepSeek models use the [official DeepSeek API prices](https://api-docs.deepseek.com/quick_start/pricing/)
-  in USD at peak rates (checked on 2026-12-20):
-  `deepseek-v4.1-flash-free` uses `deepseek-flash` rates and
-  `deepseek-v4-pro-free` uses `deepseek-v4-pro`; DeepSeek has no separate
-  cache-write rate, so written prompt tokens use the cache-miss input rate.
-  Peak rates are used because the export has day granularity only, so off-peak
-  hours cannot be selected reliably. Other free
+  effective for each usage row's UTC day (checked on 2026-12-28):
+  `deepseek-v4.1-flash-free` and `deepseek-flash` use `deepseek-flash` rates,
+  `deepseek-v4-pro-free` uses `deepseek-v4-pro`, and the retired
+  `deepseek-v4-flash` name uses V4 Flash prices before 2026-09-10 04:00 UTC and
+  V4.1 Flash prices after. DeepSeek has no separate cache-write rate, so written
+  prompt tokens use the cache-miss input rate. The embedded schedule includes
+  the V4 launch prices (2026-04-24), peak/off-peak pricing from 2026-08-16
+  16:00 UTC, and the V4.1 Flash price cut from 2026-09-10 04:00 UTC. Peak hours
+  are 01:00-04:00 and 06:00-10:00 UTC on weekdays other than Chinese public
+  holidays; off-peak is half price. Because the export has UTC-day granularity
+  only, each day's tokens are valued at the average of that day's hourly rates
+  (7 peak hours on a working weekday; weekends and holidays are off-peak all
+  day; a day that straddles a price change is averaged hour by hour). Other free
   models use the paid Zen list price for the same model from the public model
   list. Tokens of models without a reference price are excluded and counted in
   a note. DeepSeek prices are embedded in the plugin and still apply when the
-  Zen list is temporarily unavailable. A summary below the account list adds up the estimate
-  across all accounts for today and the last 30 days. Totals are aggregated by
-  the plugin for the last 30 days and separately for today. **Today** means the
+  Zen list is temporarily unavailable. A totals card below the account list sums
+  usage, savings and unpriced tokens across all accounts for today and the last
+  30 days. Totals are aggregated by the plugin for the last 30 days and
+  separately for today. **Today** means the
   current UTC day (it starts at 00:00 UTC, about 03:00 Moscow time); the API
   does not expose an exact free-tier quota reset, so treat that boundary as
   approximate. Today's rows come from the same export with no extra request.

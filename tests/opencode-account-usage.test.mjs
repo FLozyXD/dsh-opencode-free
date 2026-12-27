@@ -183,7 +183,7 @@ test('zero-cost DeepSeek usage uses official API prices; paid rows and unpriced 
     cacheWriteTokens: 300_000,
     totalTokens: 8_300_023,
     costUsd: 1.5,
-    savedUsd: 2.799,
+    savedUsd: 1.807688,
     unpricedTokens: 23,
   })
   assert.deepEqual(entry.daily, {
@@ -196,9 +196,37 @@ test('zero-cost DeepSeek usage uses official API prices; paid rows and unpriced 
     cacheWriteTokens: 300_000,
     totalTokens: 6_300_023,
     costUsd: 1.5,
-    savedUsd: 1.896,
+    savedUsd: 1.2245,
     unpricedTokens: 23,
   })
+})
+
+test('DeepSeek usage export is priced by UTC day across official price revisions', async () => {
+  const usage = csvResponse([
+    // 2026-09-09 (Wed): V4 Flash under peak/off-peak pricing, before the V4.1 cut.
+    '2026-09-09,user,user_a,"Doe, A",opencode,deepseek-v4-flash-free,1,1000000,0,0,0,0,0,0',
+    // 2026-09-10 (Thu): legacy name straddles the 04:00 UTC V4.1 cutover.
+    '2026-09-10,user,user_a,"Doe, A",opencode,deepseek-v4-flash-free,1,1000000,0,0,0,0,0,0',
+    // V4.1 Flash only has 20 priced hours on its first day.
+    '2026-09-10,user,user_a,"Doe, A",opencode,deepseek-v4.1-flash-free,1,1000000,0,0,0,0,0,0',
+    // The V4.1 id had no effective price before 2026-09-10 04:00 UTC.
+    '2026-09-09,user,user_a,"Doe, A",opencode,deepseek-v4.1-flash-free,1,100,0,0,0,0,0,0',
+    '2026-12-18,user,user_a,"Doe, A",opencode,deepseek-v4.1-flash-free,1,1000000,0,0,0,0,0,0',
+    '2026-12-19,user,user_a,"Doe, A",opencode,deepseek-v4.1-flash-free,1,1000000,0,0,0,0,0,0',
+    // Paid row is excluded from savings.
+    '2026-12-18,user,user_a,"Doe, A",opencode,deepseek-v4.1-flash,1,1000000,0,0,0,0,50000000,0.5',
+  ])
+  const ctx = serviceWith(
+    [account()],
+    { usage, budgets: response(200, '[]'), go: response(403, '') },
+    { priceBook: { prices: async () => null } },
+  )
+  const snapshot = await ctx.service.snapshot()
+  const entry = snapshot.accounts[0]
+  assert.equal(entry.usage.savedUsd, 1.022083)
+  assert.equal(entry.usage.unpricedTokens, 100)
+  assert.equal(entry.daily.savedUsd, 0.19375)
+  assert.equal(entry.daily.unpricedTokens, 0)
 })
 
 test('DeepSeek usage keeps its official estimate when the Zen price list is unavailable', async () => {
@@ -213,9 +241,9 @@ test('DeepSeek usage keeps its official estimate when the Zen price list is unav
   )
   const snapshot = await ctx.service.snapshot()
   const entry = snapshot.accounts[0]
-  assert.equal(entry.usage.savedUsd, 1.506)
+  assert.equal(entry.usage.savedUsd, 0.972625)
   assert.equal(entry.usage.unpricedTokens, 150)
-  assert.equal(entry.daily.savedUsd, 1.506)
+  assert.equal(entry.daily.savedUsd, 0.972625)
   assert.equal(entry.daily.unpricedTokens, 150)
 })
 
