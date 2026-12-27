@@ -1589,7 +1589,7 @@ const ACCOUNT_SNAPSHOT = {
         totalTokens: 30,
         costUsd: 0.77,
         savedUsd: 0.5,
-        unpricedTokens: 0,
+        unpricedTokens: 7,
       },
       daily: {
         status: 'ok',
@@ -1602,7 +1602,7 @@ const ACCOUNT_SNAPSHOT = {
         totalTokens: 0,
         costUsd: 0.11,
         savedUsd: 0.13,
-        unpricedTokens: 0,
+        unpricedTokens: 3,
       },
       quota: { status: 'none', meters: [] },
     },
@@ -1652,6 +1652,21 @@ function accountCards(mounted) {
           .join(' '),
       }
     })
+}
+
+function summaryCard(mounted) {
+  const node = [...walk(mounted.rerender())].find((n) =>
+    String(n.props?.className ?? '').split(' ').includes('opf-account-summary'),
+  )
+  if (!node) return null
+  const entries = [...walk(node)]
+  return {
+    node,
+    texts: entries.filter((e) => e.text).map((e) => e.text),
+    classes: entries
+      .filter((e) => e.props?.className)
+      .flatMap((e) => String(e.props.className).split(' ')),
+  }
 }
 
 test('the account section lists local accounts with selection, usage and quota meters', async () => {
@@ -1704,15 +1719,39 @@ test('the account section lists local accounts with selection, usage and quota m
     )
     assert.ok(!texts.includes('费用'), 'the billed-cost label is not rendered')
     assert.ok(!texts.includes('$9.99') && !texts.includes('$0.77') && !texts.includes('$0.11'), 'billed costs are not shown')
-    assert.ok(texts.includes('所有账号节省合计'), 'cross-account savings summary renders')
-    assert.ok(texts.includes('今日') && texts.includes('近 30 天'), 'summary covers today and 30 days')
+    const summary = summaryCard(mounted)
+    assert.ok(summary, 'cross-account totals card renders')
+    assert.ok(summary.texts.includes('所有账号合计'), 'the totals card is titled')
+    assert.ok(
+      summary.texts.includes('近 30 天用量') && summary.texts.includes('今日用量（自约 03:00 MSK 起）'),
+      'the totals card mirrors both per-account usage blocks',
+    )
+    for (const stat of ['4,630', '1,210', '805', '2,515', '100', '1,239', '$1.73', '425', '80', '40', '300', '5', '12', '$0.55']) {
+      assert.ok(summary.texts.includes(stat), `summary stat ${stat} renders`)
+    }
+    assert.ok(
+      summary.classes.includes('opf-usage') && summary.classes.includes('opf-usage-daily') && summary.classes.includes('opf-usage-grid'),
+      'the totals card uses the per-account usage layout',
+    )
+    assert.ok(
+      ![...walk(summary.node)].some((n) => n.tag === 'input'),
+      'the totals card has no account-selection radio',
+    )
     assert.ok(
       texts.includes('未计入估算（无参考价格）的令牌：123'),
       'per-account unpriced tokens are called out',
     )
     assert.ok(
-      texts.some((t) => t.includes('近 30 天 · 未计入估算（无参考价格）的令牌：123')),
-      'the summary also reports unpriced tokens',
+      summary.texts.includes('未计入估算（无参考价格）的令牌：130'),
+      'the totals card sums unpriced tokens for the last 30 days',
+    )
+    assert.ok(
+      summary.texts.includes('未计入估算（无参考价格）的令牌：3'),
+      'the totals card sums unpriced tokens for today',
+    )
+    assert.ok(
+      summary.texts.includes('DeepSeek 模型按 DeepSeek API 官方高峰价估算，其余按同款 Zen 付费价估算；无参考价格的令牌不计入。'),
+      'the estimate hint stays in the totals card',
     )
     assert.ok(
       texts.includes('今日用量（自约 03:00 MSK 起）'),
@@ -1748,6 +1787,23 @@ test('the account section lists local accounts with selection, usage and quota m
       !texts.some((t) => t.includes('st_') || t.includes('rt_')),
       'no credential material is rendered',
     )
+  } finally {
+    mounted.dispose()
+  }
+})
+
+test('the totals card reports unavailable usage without fabricating zero stats', async () => {
+  const snapshot = {
+    ...ACCOUNT_SNAPSHOT,
+    accounts: ACCOUNT_SNAPSHOT.accounts.filter((account) => account.usage.status !== 'ok'),
+  }
+  const mounted = await renderCard({ routes: accountRoute(snapshot) })
+  try {
+    const summary = summaryCard(mounted)
+    assert.ok(summary, 'the totals card still renders')
+    assert.ok(summary.texts.includes('用量数据不可用'), '30-day unavailability is reported')
+    assert.ok(summary.texts.includes('今日用量不可用'), 'daily unavailability is reported')
+    assert.ok(!summary.classes.includes('opf-usage-grid'), 'no zero-valued stats are invented')
   } finally {
     mounted.dispose()
   }
@@ -2074,13 +2130,21 @@ test('account labels follow the English locale', async () => {
     assert.ok(texts.some((text) => text.includes('IP 198.51.100.23')))
     assert.ok(texts.includes('Total tokens'))
     assert.ok(texts.includes('Saved (est.)'))
-    assert.ok(texts.includes('Saved across all accounts'))
+    assert.ok(texts.includes('All accounts (total)'))
+    assert.ok(
+      texts.includes('Usage, last 30 days') && texts.includes("Today's usage (from ~03:00 MSK)"),
+      'the totals card keeps the per-account English labels',
+    )
     assert.ok(
       texts.includes(
         'DeepSeek models use official DeepSeek API peak rates; other models use the paid Zen list price for the same model. Tokens without a reference price are excluded.',
       ),
     )
     assert.ok(texts.includes('Tokens excluded from the estimate (no reference price): 123'))
+    assert.ok(
+      texts.includes('Tokens excluded from the estimate (no reference price): 130'),
+      'the totals card sums unpriced tokens in English',
+    )
     assert.ok(texts.includes('Free tier: the upstream exposes no quota API data.'))
     assert.ok(texts.includes('In use: one@example.com · acct-one'))
     assert.ok(!texts.includes('OpenCode 账号'), 'no Chinese account copy leaks into en')
