@@ -11,8 +11,9 @@ This guide covers catalogue refresh, probes, cache recovery, and optional keys.
   models are free and of their context limits, output limits, input modalities,
   reasoning levels and endpoint channel ([ADR-0005](adr/0005-official-model-list-as-free-model-source.md)).
   A model is free when it is a chat model and every declared price is zero.
-  The one exception is `deepseek-v4.1-flash-free`, whose context window and output
-  limit are overridden locally to 1,000,000 and 384,000 tokens.
+  The one exception is `deepseek-v4.1-flash-free`: its free backend rejects prompts
+  above about 330,000 tokens, so its context window is overridden locally to
+  330,000 tokens; its output limit follows the published 32,000 tokens.
   Listing requests do not consume inference quota.
 - Refreshes are lazy: after 30 minutes the next catalogue read refreshes the
   list. It is not a promise of a background update at an exact time. The
