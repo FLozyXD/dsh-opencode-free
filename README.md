@@ -121,10 +121,11 @@ daily usage (today from 00:00 UTC, about 03:00 MSK; the exact free-tier reset is
 not exposed) and 30-day token usage from OpenCode Console and, when available,
 quota meters. Both come from the same usage export. Each account's billed cost
 is replaced by an estimated saving: DeepSeek tokens use official DeepSeek API
-peak rates, other zero-cost tokens are valued at the paid Zen list price for
+prices effective for each UTC usage day (peak and off-peak hours averaged over
+the day), other zero-cost tokens are valued at the paid Zen list price for
 the same model, and models without a reference price are excluded from the
-total. A summary below the account list adds up today's and the last 30 days'
-savings across all accounts. The account data is cached for 5
+total. A totals card below the account list sums today's and the last 30 days'
+usage and savings across all accounts. The account data is cached for 5
 minutes and the **Refresh usage** button fetches it again; free-tier accounts
 have no upstream quota API and show a no-quota-data note. **Check
 quota** asks the inference endpoint directly: it sends exactly one minimal

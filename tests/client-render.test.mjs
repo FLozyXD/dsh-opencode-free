@@ -1713,7 +1713,7 @@ test('the account section lists local accounts with selection, usage and quota m
     )
     assert.ok(
       texts.includes(
-        'DeepSeek 模型按 DeepSeek API 官方高峰价估算，其余按同款 Zen 付费价估算；无参考价格的令牌不计入。',
+        'DeepSeek 模型按用量日适用的 DeepSeek API 官方价格估算（UTC 日导出按当日峰谷时段均价计算）；其余按同款 Zen 付费价估算；无参考价格的令牌不计入。',
       ),
       'the estimate explains the DeepSeek official and Zen reference prices',
     )
@@ -1750,7 +1750,7 @@ test('the account section lists local accounts with selection, usage and quota m
       'the totals card sums unpriced tokens for today',
     )
     assert.ok(
-      summary.texts.includes('DeepSeek 模型按 DeepSeek API 官方高峰价估算，其余按同款 Zen 付费价估算；无参考价格的令牌不计入。'),
+      summary.texts.includes('DeepSeek 模型按用量日适用的 DeepSeek API 官方价格估算（UTC 日导出按当日峰谷时段均价计算）；其余按同款 Zen 付费价估算；无参考价格的令牌不计入。'),
       'the estimate hint stays in the totals card',
     )
     assert.ok(
@@ -2137,7 +2137,7 @@ test('account labels follow the English locale', async () => {
     )
     assert.ok(
       texts.includes(
-        'DeepSeek models use official DeepSeek API peak rates; other models use the paid Zen list price for the same model. Tokens without a reference price are excluded.',
+        'DeepSeek models use official DeepSeek API prices effective for each usage day (peak and off-peak hours averaged over the UTC-day export); other models use the paid Zen list price for the same model. Tokens without a reference price are excluded.',
       ),
     )
     assert.ok(texts.includes('Tokens excluded from the estimate (no reference price): 123'))

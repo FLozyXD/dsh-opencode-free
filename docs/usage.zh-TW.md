@@ -107,14 +107,20 @@ DSH 執行期間不要手動編輯快取欄位。
 - **用量**取自 OpenCode Console 用量匯出 API 的最近 30 天
   （`/console/api/v2/usage/export?range=30d`）：請求數、輸入、輸出、快取讀寫與總
   token 數。面板不再顯示實際帳單費用（免費層為 `$0`），而是估算零成本 token 省下的金額。
-  DeepSeek 模型採用 [DeepSeek API 官方價](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
-  （美元、高峰時段，2026-12-20 核對）：`deepseek-v4.1-flash-free` 按 `deepseek-flash`
-  計價，`deepseek-v4-pro-free` 按 `deepseek-v4-pro` 計價；DeepSeek 沒有獨立的快取
-  寫入價，寫入 token 按未命中輸入價計費。由於匯出資料只有日期、無法可靠判斷離峰
-  時段，因此採用高峰價。其餘免費模型按同款
+  DeepSeek 模型按每筆用量所屬 UTC 日期適用的
+  [DeepSeek API 官方價](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)
+  計價（2026-12-28 核對）：`deepseek-v4.1-flash-free` 與 `deepseek-flash` 按
+  `deepseek-flash` 計價，`deepseek-v4-pro-free` 按 `deepseek-v4-pro` 計價；
+  已停用的 `deepseek-v4-flash` 名稱在 2026-09-10 04:00 UTC 前按 V4 Flash 價、
+  之後按 V4.1 Flash 價。DeepSeek 沒有獨立的快取寫入價，寫入 token 按未命中輸入價
+  計費。內建價格表包含 V4 上市價（2026-04-24）、自 2026-08-16 16:00 UTC 起的
+  高峰／離峰價，以及自 2026-09-10 04:00 UTC 起的 V4.1 Flash 降價。高峰時段為 UTC
+  週一至週五（中國法定節假日除外）01:00-04:00 與 06:00-10:00，離峰價為半價。
+  由於匯出資料只有 UTC 日粒度，每日 token 按當日各小時價格的平均計算（工作日有
+  7 個高峰小時，週末與節假日全為離峰；跨價格調整日按小時平均）。其餘免費模型按同款
   模型的 Zen 付費公開價計價。沒有參考價格的 token 不計入，並在提示中標出數量。
   DeepSeek 價格內建於插件，Zen 公開清單暫時無法取得時仍會計算。帳號清單下方另有
-  所有帳號在今日與最近 30 天的節省合計。最近 30 天與
+  所有帳號在今日與最近 30 天的用量、節省與未計價 token 合計。最近 30 天與
   今日的數字由插件分別加總。**今日**指目前 UTC 日（自 00:00 UTC 起，約莫斯科時間
   03:00）；API 未公開免費層確切的額度重置時間，因此此界線僅為近似值。今日資料取自
   同一份匯出，不額外發送請求。
