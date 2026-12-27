@@ -154,9 +154,7 @@ window.__ModuleLoader__.load({
 			"accounts.requests": "请求",
 			"accounts.cost": "费用",
 			"accounts.saved": "已节省（估算）",
-			"accounts.savingsTotal": "所有账号节省合计",
-			"accounts.savedToday": "今日",
-			"accounts.savedMonth": "近 30 天",
+			"accounts.allAccounts": "所有账号合计",
 			"accounts.savedHint": "DeepSeek 模型按 DeepSeek API 官方高峰价估算，其余按同款 Zen 付费价估算；无参考价格的令牌不计入。",
 			"accounts.unpriced": "未计入估算（无参考价格）的令牌：",
 			"accounts.usageUnavailable": "用量数据不可用",
@@ -274,9 +272,7 @@ window.__ModuleLoader__.load({
 			"accounts.requests": "Requests",
 			"accounts.cost": "Cost",
 			"accounts.saved": "Saved (est.)",
-			"accounts.savingsTotal": "Saved across all accounts",
-			"accounts.savedToday": "Today",
-			"accounts.savedMonth": "Last 30 days",
+			"accounts.allAccounts": "All accounts (total)",
 			"accounts.savedHint": "DeepSeek models use official DeepSeek API peak rates; other models use the paid Zen list price for the same model. Tokens without a reference price are excluded.",
 			"accounts.unpriced": "Tokens excluded from the estimate (no reference price): ",
 			"accounts.usageUnavailable": "Usage data is unavailable",
@@ -427,8 +423,10 @@ window.__ModuleLoader__.load({
 			".opf-subtitle{font-size:15px;font-weight:600;line-height:1.4;color:#1D1D1F}",
 			".opf-subdesc{margin:4px 0 0;font-size:12px;line-height:1.6;color:#6B6B72}",
 			".opf-account-list{display:flex;flex-direction:column;gap:8px;margin-top:10px}",
-			".opf-account{border:1px solid #E5E5EA;border-radius:12px;padding:12px 14px;background:#FFFFFF;box-shadow:0 1px 2px rgba(0,0,0,.02)}",
+			".opf-account,.opf-account-summary{border:1px solid #E5E5EA;border-radius:12px;padding:12px 14px;background:#FFFFFF;box-shadow:0 1px 2px rgba(0,0,0,.02)}",
 			".opf-account-selected{border-color:#0071E3;background:rgba(0,113,227,.04)}",
+			".opf-account-summary{margin-top:12px}",
+			".opf-account-summary-title{font-size:13px;font-weight:600;color:#1D1D1F}",
 			".opf-account-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}",
 			".opf-account-pick{display:inline-flex;align-items:center;gap:8px;min-width:0;font-size:13px;font-weight:500;color:#1D1D1F;cursor:pointer}",
 			".opf-account-pick input{margin:0;accent-color:#0071E3}",
@@ -450,8 +448,7 @@ window.__ModuleLoader__.load({
 			".opf-quota-label{font-weight:500}",
 			".opf-quota-detail{color:#6B6B72}",
 			".opf-account-check{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}",
-			".opf-account-note{margin:6px 0 0;font-size:12px;line-height:1.6;color:#6B6B72}",
-			".opf-savings{margin-top:12px;padding:10px 12px;border:1px solid #E5E5EA;border-radius:10px;background:#F9F9FB}"
+			".opf-account-note{margin:6px 0 0;font-size:12px;line-height:1.6;color:#6B6B72}"
 		].join("\n");
 
 		function ensureStyles() {
@@ -2098,49 +2095,71 @@ window.__ModuleLoader__.load({
 				} else {
 					effectiveText += t("accounts.effectiveNone");
 				}
-				var savedTotals = function (which) {
-					var total = 0;
+				var combinedUsage = function (field) {
+					var totals = {
+						requests: 0,
+						inputTokens: 0,
+						outputTokens: 0,
+						cacheReadTokens: 0,
+						cacheWriteTokens: 0,
+						totalTokens: 0
+					};
+					var statKeys = ["requests", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens"];
 					var any = false;
+					var anyPresent = false;
+					var saved = 0;
+					var anySaved = false;
 					var unpriced = 0;
 					for (var si = 0; si < accountSnapshot.accounts.length; si++) {
-						var entry = which === "daily"
-							? accountSnapshot.accounts[si].daily
-							: accountSnapshot.accounts[si].usage;
-						if (!entry || entry.status !== "ok") continue;
-						if (typeof entry.savedUsd === "number" && isFinite(entry.savedUsd)) {
-							total += entry.savedUsd;
-							any = true;
+						var entry = accountSnapshot.accounts[si][field];
+						if (!entry) continue;
+						anyPresent = true;
+						if (entry.status !== "ok") continue;
+						any = true;
+						for (var ki = 0; ki < statKeys.length; ki++) {
+							var amount = finiteNumber(entry[statKeys[ki]]);
+							if (amount !== null) totals[statKeys[ki]] += amount;
 						}
-						if (typeof entry.unpricedTokens === "number" && entry.unpricedTokens > 0) {
-							unpriced += entry.unpricedTokens;
+						var savedAmount = finiteNumber(entry.savedUsd);
+						if (savedAmount !== null) {
+							saved += savedAmount;
+							anySaved = true;
 						}
+						var unpricedAmount = finiteNumber(entry.unpricedTokens);
+						if (unpricedAmount !== null && unpricedAmount > 0) unpriced += unpricedAmount;
 					}
-					return { total: total, any: any, unpriced: unpriced };
+					if (!any) return anyPresent ? { status: "unavailable" } : null;
+					var combined = {
+						status: "ok",
+						requests: totals.requests,
+						inputTokens: totals.inputTokens,
+						outputTokens: totals.outputTokens,
+						cacheReadTokens: totals.cacheReadTokens,
+						cacheWriteTokens: totals.cacheWriteTokens,
+						totalTokens: totals.totalTokens
+					};
+					if (anySaved) combined.savedUsd = saved;
+					if (unpriced > 0) combined.unpricedTokens = unpriced;
+					return combined;
 				};
-				var savedMonth = savedTotals("usage");
-				var savedToday = savedTotals("daily");
 				if (accountSnapshot.accounts.length === 0) {
 					accountsBody = E("div", null,
 						E("p", { className: "opf-note" }, t("accounts.empty")));
 				} else {
+					var combinedAccount = {
+						usage: combinedUsage("usage") || { status: "unavailable" },
+						daily: combinedUsage("daily")
+					};
 					accountsBody = E("div", null,
 						E("div", { className: "opf-account-list" }, autoRow, accountRows),
 						selectedExists ? null : E("p", { className: "opf-account-note" }, t("accounts.selectedMissing")),
 						E("p", { className: "opf-account-note" }, effectiveText),
-						E("div", { className: "opf-savings" },
-							E("span", { className: "opf-usage-title" }, t("accounts.savingsTotal")),
-							E("div", { className: "opf-usage-grid" },
-								stat(t("accounts.savedToday"), savedToday.any ? formatUsd(savedToday.total) : "—"),
-								stat(t("accounts.savedMonth"), savedMonth.any ? formatUsd(savedMonth.total) : "—")),
-							E("p", { className: "opf-account-note" }, t("accounts.savedHint")),
-							savedToday.unpriced > 0
-								? E("p", { className: "opf-account-note" },
-									t("accounts.savedToday") + " · " + t("accounts.unpriced") + formatCount(savedToday.unpriced))
-								: null,
-							savedMonth.unpriced > 0
-								? E("p", { className: "opf-account-note" },
-									t("accounts.savedMonth") + " · " + t("accounts.unpriced") + formatCount(savedMonth.unpriced))
-								: null));
+						E("div", { className: "opf-account-summary" },
+							E("div", { className: "opf-account-head" },
+								E("span", { className: "opf-account-summary-title" }, t("accounts.allAccounts"))),
+							accountUsageBlock(combinedAccount),
+							accountDailyBlock(combinedAccount),
+							E("p", { className: "opf-account-note" }, t("accounts.savedHint"))));
 				}
 			}
 			var accountsSection = E("div", { className: "opf-accounts" },
