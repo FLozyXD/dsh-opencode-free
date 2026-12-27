@@ -296,7 +296,7 @@ test('derive maps published limits and falls back per missing field', () => {
   assert.equal(odd.maxTokens, template().maxTokens)
 })
 
-test('derive exposes the free DeepSeek model with the real 330K/32K limits', () => {
+test('derive exposes the free DeepSeek model with the real 330K/128K limits', () => {
   const entry = chat('deepseek-v4.1-flash-free', {
     name: 'DeepSeek V4.1 Flash Free',
     limit: { context: 200000, output: 32000 },
@@ -304,7 +304,7 @@ test('derive exposes the free DeepSeek model with the real 330K/32K limits', () 
   })
   const model = derive([entry], { template: template() }).candidates[0]
   assert.equal(model.contextWindow, 330_000, 'override wins over limit.context')
-  assert.equal(model.maxTokens, 32_000, 'output keeps the published limit')
+  assert.equal(model.maxTokens, 128_000, 'override raises output above the published 32K')
   // Other free models keep their published limits.
   const pickle = derive(officialEntries(), { template: template() }).candidates.find((m) => m.id === 'big-pickle')
   assert.equal(pickle.contextWindow, 200000)

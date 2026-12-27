@@ -110,9 +110,9 @@ The model picker shows the current catalogue rather than a fixed model list.
 Context sizes, image support, and reasoning levels come from each model's
 published metadata, except that `deepseek-v4.1-flash-free` is exposed with a
 local override of a 330,000-token context window, because its free backend
-rejects prompts above roughly that size; its output limit stays at the published
-32,000 tokens. Failed refreshes preserve the cached list; without a cache,
-the plugin falls back to pi-ai's bundled models.
+rejects prompts above roughly that size, and a 128,000-token output cap (the
+official catalogue lists 32,000). Failed refreshes preserve the cached list;
+without a cache, the plugin falls back to pi-ai's bundled models.
 
 The detail page also shows a local OpenCode account section. Picking an account
 (or **Auto**) only writes this plugin's `openCodeAccountId` setting; it never
