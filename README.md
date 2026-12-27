@@ -62,7 +62,7 @@ key.
 
 | Requirement | Version |
 |---|---|
-| DeepSeek Harness | `0.3.0-rc.5` (exact) |
+| DeepSeek Harness | `0.4.0-rc.1` (exact) |
 | Node.js | `^22.19.0` or `>=24.0.0` |
 
 Each release supports exactly one DSH version. Do not ignore peer dependency
@@ -76,7 +76,7 @@ Check your DSH version, then install the pinned package:
 
 ```sh
 dsh --version
-dsh plugin --profile web add dsh-opencode-free@0.10.0
+dsh plugin --profile web add dsh-opencode-free@0.11.0
 ```
 
 Replace `web` with your target profile. If already installed, use the update
@@ -212,13 +212,14 @@ requests; explicit API keys (`sk-...`) retain their original tools and prompts.
 |---|---|
 | Windows shell | DSH's `pwsh` is presented as `bash`; returned calls are restored to `pwsh`. Read/shell parameter names are mapped while preserving host constraints. |
 | Missing tools | Admission-only `read`/`shell` declarations are added when absent. They grant no execution capability; calls to missing tools are rejected before host dispatch. Explicit caller tool choices are preserved. |
-| Compaction | Matching tool-less context-summary requests receive an OpenCode-style summary system prompt. The user turn containing the conversation is unchanged. |
+| Compaction | DSH 0.4.0-rc.1 sends its checkpoint request as a normal conversation request with tools and history. It gets the usual anonymous tool, identity and environment adaptations, and its checkpoint instruction is left unchanged. Older matching tool-less context-summary requests still receive the OpenCode-style summary system prompt. |
 | Account prompt | Active local OpenCode account requests add the OpenCode system-prompt phrase once; anonymous and explicit-key requests do not. |
 
-Tool guidance and admission declarations add tokens; compaction replaces system
-prompt tokens. Tool/history rewriting is prefix-stable for the same tool set,
-but switching between anonymous and keyed access changes that prefix.
-Compaction is a separate request.
+Tool guidance and admission declarations add tokens. DSH's checkpoint compaction
+keeps the conversation prefix and tools and adds its summary instruction as a final
+user turn; older tool-less summary requests replace system prompt tokens.
+Tool/history rewriting is prefix-stable for the same tool set, but switching between
+anonymous and keyed access changes that prefix. Compaction is a separate request.
 
 ## Security and limitations
 

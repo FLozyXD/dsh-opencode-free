@@ -1,5 +1,5 @@
 /**
- * DSH adapter boundary for Zen failures. DSH 0.3.0-rc.5 retries provider failures
+ * DSH adapter boundary for Zen failures. DSH 0.4.0-rc.1 retries provider failures
  * through its own policy, keyed by the failure code on a finish chunk. Its generic
  * pi-ai mapping labels every HTTP 429 `RATE_LIMIT`, which the default policy retries
  * up to five times. A `FreeUsageLimitError` cannot be fixed by that retry and spends

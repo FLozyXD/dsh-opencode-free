@@ -87,7 +87,7 @@ test('channelFor agrees with the opencode models pi-ai actually lists', () => {
     'hy4-flash-free': 'openai-completions',
     'nemotron-3.5-lightning-free': 'openai-completions',
     'muse-spark-1.3': 'openai-responses',
-    'subq-savant-1.4-free': 'openai-responses',
+    'subq-savant-1.4': 'openai-responses',
   }
   for (const [id, expected] of Object.entries(truth)) {
     assert.equal(table.get(id), expected, `${id} is still in pi-ai's table with that channel`)

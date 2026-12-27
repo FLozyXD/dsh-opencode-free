@@ -19,6 +19,7 @@ import {
 const FREE_A = officialModel('replay-free-a')
 const FREE_B = officialModel('replay-free-b', { api: 'responses' })
 const sorted = (list) => [...list].sort()
+const shellTool = process.platform === 'win32' ? 'pwsh' : 'bash'
 
 const textOfContent = (content) => typeof content === 'string' ? content : Array.isArray(content) ? content.map((part) => part?.text ?? '').join('') : ''
 const lastMessage = (body) => body?.messages?.at(-1)
@@ -111,17 +112,16 @@ export const SCENARIOS = [
     id: 'R5',
     title: 'compaction replaces old turns with the summary (S4)',
     async run({ host, upstream }) {
-      // DSH compacts when the reported input usage of the last turn passes
-      // min(0.8 * window, window - reserved output - headroomTokens). Its default
-      // headroom of 65536 leaves this window no budget and skips compaction silently,
-      // and a few short messages leave nothing to compact, hence the filler turns.
+      // DSH compacts when pressure passes min(0.9 * window, window - headroomTokens).
+      // A 40k window with 1000 tokens of headroom triggers at 36k; the fake reports
+      // 38k of input usage. A few long turns leave it something to compact.
       const options = { model: 'replay-free-a', headroomTokens: 1000 }
       await host.prepare({ models: [officialModel('replay-free-a', { context: 40_000, output: 4000 })], ...options })
       // DSH's summary directive; the failure below lists what was sent when it is reworded.
       const isCompaction = (record) => lastUserText(record.body).startsWith('You are performing a CONTEXT CHECKPOINT COMPACTION')
       upstream.use((record) => isCompaction(record)
         ? completionsText('CHECKPOINT-SUMMARY-MARKER')
-        : completionsTextWithUsage('ok', 33_000))
+        : completionsTextWithUsage('ok', 38_000))
       const filler = 'lorem ipsum dolor sit amet '.repeat(300)
       let sessionId
       for (const [index, label] of ['FIRST-TURN-UNIQUE', 'two', 'three', 'four', 'five', 'six'].entries()) {
@@ -138,7 +138,15 @@ export const SCENARIOS = [
       assert.ok(after, 'a request follows the compaction')
       const replayed = JSON.stringify(after.body.messages)
       assert.ok(replayed.includes('CHECKPOINT-SUMMARY-MARKER'), 'the summary is replayed')
-      assert.ok(!replayed.includes('FIRST-TURN-UNIQUE'), 'the shadowed turn is no longer replayed')
+      const messages = after.body.messages ?? []
+      const checkpoint = messages.find((message) => message?.role === 'user'
+        && textOfContent(message.content).includes('<compacted-summary>'))
+      assert.ok(checkpoint, 'the checkpoint is a user message')
+      const checkpointText = textOfContent(checkpoint.content)
+      const quoted = checkpointText.match(/<recent-messages>([\s\S]*?)<\/recent-messages>/)?.[1] ?? ''
+      assert.ok(quoted.includes('FIRST-TURN-UNIQUE'), 'the checkpoint records the shadowed turn as history')
+      assert.ok(!JSON.stringify(messages.filter((message) => message !== checkpoint)).includes('FIRST-TURN-UNIQUE'),
+        'the shadowed turn is no longer replayed as a conversation message')
     },
   },
   {
@@ -167,7 +175,7 @@ export const SCENARIOS = [
       assert.deepEqual(calls.map((call) => [call.tool, call.input]), [
         ['edit', { file_path: 'edit.txt', old_string: 'alpha', new_string: 'omega', replace_all: false }],
         ['web_fetch', { url: 'https://opencode.ai/replay-fetch' }],
-        ['bash', { command: `echo ${nonce}`, description: 'Print a marker' }],
+        [shellTool, { command: `echo ${nonce}`, description: 'Print a marker' }],
         ['grep', { pattern: 'Head one|head \\(two\\)', path: 'notes.txt' }],
         ['grep', { pattern: 'head', path: 'notes.txt' }],
         ['grep', { pattern: '(?i)HEAD \\(', path: 'notes.txt' }],

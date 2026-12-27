@@ -40,7 +40,8 @@ export function toTranscript<T>(context: T): T | TranscriptContext {
 /**
  * Swap pi's compaction system prompt for OpenCode's on anonymous requests. Only a short,
  * standalone summarization prompt is rewritten: never conversation content, a request with
- * tools, or a keyed request.
+ * tools, or a keyed request. DSH 0.4.0-rc.1's checkpoint compaction is a regular conversation
+ * request with tools and a final user instruction, so it does not match and is left as sent.
  */
 export function swapCompactionPrompt<T>(context: T, apiKey: unknown): T {
   if (!isShapedKey(apiKey)) return context;
