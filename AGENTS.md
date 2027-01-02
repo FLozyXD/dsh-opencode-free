@@ -12,7 +12,7 @@ Use this guide when a user asks an Agent to install, update, verify, or remove
   and `web`, even when only one is active or the request names only one.
   Confirm the DSH home first; if a profile is missing, report it rather than
   silently creating or changing another profile.
-- Use the pinned `v0.11.0` release assets for a first install, never a moving branch.
+- Use the pinned `v0.12.0` release assets for a first install, never a moving branch.
 - Never print API keys, credential stores, or request bodies.
 - Do not start, stop, or restart DSH without explicit permission.
 - Preserve the DSH profile, unrelated plugins, and stored credentials.
@@ -37,7 +37,7 @@ need it.
 
 ## Detect the installation
 
-This plugin release supports only DeepSeek Harness `0.4.0-rc.1`. Run
+This plugin release supports only DeepSeek Harness `0.4.0-rc.2`. Run
 `dsh --version` first and stop on any other version; do not upgrade DSH or
 ignore peer dependency warnings without explicit permission.
 
@@ -61,7 +61,7 @@ package in both profiles:
 
 ```sh
 for profile in desktop web; do
-  dsh plugin --profile "$profile" add dsh-opencode-free@0.11.0
+  dsh plugin --profile "$profile" add dsh-opencode-free@0.12.0
 done
 ```
 
@@ -99,7 +99,7 @@ Install the same tarball into both profiles (`desktop` and `web`):
 1. `pnpm pack` the plugin from the target release commit into a tarball (or
    download the pinned release tarball).
 2. Copy the tarball into `$PROFILE_DIR`.
-3. Add `"dsh-opencode-free": "file:./dsh-opencode-free-0.11.0.tgz"` to
+3. Add `"dsh-opencode-free": "file:./dsh-opencode-free-0.12.0.tgz"` to
    `$PROFILE_DIR/package.json` `dependencies` and add `dsh-opencode-free`
    to its `dsh.profile.bundles` array.
 4. Run `pnpm install` in `$PROFILE_DIR`.
